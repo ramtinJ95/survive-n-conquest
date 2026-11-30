@@ -73,6 +73,8 @@ export interface SimFrame extends ClockSnapshot {
   readonly missedMeals: Uint8Array;
   /** The cold nights each villager had in a row, in id order. */
   readonly coldNights: Uint8Array;
+  /** Each villager's health in id order: `VILLAGER_HEALTH` when unhurt, 0 once a shambler killed it. */
+  readonly health: Uint8Array;
   /** The `Good` each villager's stocking task carries in id order, or `Good.None`. */
   readonly stockGoods: Uint8Array;
   /** The `Good` each villager wears in id order, `Good.Clothing` or `Good.None`. */
@@ -192,6 +194,7 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     hired: villagers.hired.slice(0, count),
     missedMeals: villagers.missedMeals.slice(0, count),
     coldNights: villagers.coldNights.slice(0, count),
+    health: villagers.health.slice(0, count),
     stockGoods: villagers.stockGood.slice(0, count),
     worn: villagers.worn.slice(0, count),
     causes: villagers.cause.slice(0, count),
@@ -246,6 +249,7 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     frame.hired,
     frame.missedMeals,
     frame.coldNights,
+    frame.health,
     frame.stockGoods,
     frame.worn,
     frame.causes,

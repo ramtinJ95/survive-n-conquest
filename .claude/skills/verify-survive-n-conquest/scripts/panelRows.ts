@@ -6,6 +6,7 @@
 // part a word can name filled from the table of that part. `born` holds the words of a child's title.
 import { GROWN_AGE } from '../../../../src/sim/aging';
 import { MAX_BUILDERS } from '../../../../src/sim/building';
+import { VILLAGER_HEALTH } from '../../../../src/sim/combat';
 import { BUILDINGS, Building } from '../../../../src/sim/buildings';
 import { DAYS_PER_SEASON, SEASONS, TICKS_PER_DAY } from '../../../../src/sim/calendar';
 import { dawnTick } from '../../../../src/sim/daylight';
@@ -18,7 +19,6 @@ import {
   ANY_SITE,
   BORN_WORDS,
   CARRIED_WORDS,
-  CAUSE_WORDS,
   DOING_WORDS,
   FARM_WORDS,
   type DoingParts,
@@ -55,7 +55,6 @@ const PARTS: { readonly [K in keyof DoingParts]: readonly string[] } = {
   good: Object.entries(GOOD_NAMES).filter(([good]) => Number(good) !== Good.None).map(([, word]) => word),
   store: Object.values(STORE_WORDS),
   site: [...Object.values(BUILDING_WORDS).map(({ noun }) => noun), ANY_SITE],
-  cause: Object.values(CAUSE_WORDS),
   age: OLDEST,
 };
 
@@ -111,6 +110,7 @@ const words: Record<string, Record<string, string[]>> = {
     Home: values(ROW_WORDS.home),
     'Missed meals': values(ROW_WORDS.count),
     'Cold nights': values(ROW_WORDS.count),
+    Health: [ROW_WORDS.health(VILLAGER_HEALTH - 1)],
   },
   house: { 'Fire last night': values(ROW_WORDS.fire), Household: values(ROW_WORDS.people) },
   farm: {

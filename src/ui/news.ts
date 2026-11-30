@@ -83,6 +83,7 @@ const EVENTS: readonly NewsEvent[] = [
   { kind: 'cold', befell: (before, after, id) => alive(after, id) && after.coldNights[id]! > before.coldNights[id]!, verb: () => 'had a cold night' },
   { kind: 'froze', befell: diedOf(Cause.Cold), verb: () => 'froze' },
   { kind: 'old age', befell: diedOf(Cause.OldAge), verb: () => 'died of old age' },
+  { kind: 'killed', befell: diedOf(Cause.Shambler), verb: (count) => (count === 1 ? 'was killed by a shambler' : 'were killed by a shambler') },
   { kind: 'started work', befell: (before, after, id) => alive(after, id) && before.children[id] === 1 && after.children[id] === 0, verb: () => 'started to work' },
   ...WORKPLACES.flatMap((building): NewsEvent[] => {
     const job = JOB_WORDS[BUILDINGS[building].job];
@@ -249,7 +250,7 @@ function lineText(frame: Seen, line: Pick<NewsLine, 'kind' | 'tick' | 'ids'>): s
 
 /**
  * The settlement's news: who was born and to whom, who formed a household or a couple, who went hungry, who starved, who ate again, who had
- * a cold night, who froze, who died of old age, who started to work, who took a place at a
+ * a cold night, who froze, who died of old age, who was killed by a shambler, who started to work, who took a place at a
  * workplace, who left one, that a shambler comes and from which side, that the first crop of the year is ripe, on the day of the frost, on a map with a field, that it comes tonight, how many tiles it killed, and, at dusk, the worker at a workshop that did none of its work that day for lack of its input and why, found by comparing each
  * frame with the one before, with the kinds of the buildings in `orders`.
  * The events of a kind close together in time make one line.
@@ -314,7 +315,7 @@ export function createNews(orders: Orders) {
   };
 }
 
-/** The log that tells the player who was born and to whom, who formed a household or a couple, who went hungry, who starved, who ate again, who had a cold night, who froze, who died of old age, who started to work, and who took or left a place at a workplace, by name. */
+/** The log that tells the player who was born and to whom, who formed a household or a couple, who went hungry, who starved, who ate again, who had a cold night, who froze, who died of old age, who was killed by a shambler, who started to work, and who took or left a place at a workplace, by name. */
 export function mountNews(root: HTMLElement, orders: Orders) {
   const panel = document.createElement('section');
   panel.className = 'news';
