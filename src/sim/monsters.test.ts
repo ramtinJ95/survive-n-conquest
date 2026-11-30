@@ -47,7 +47,6 @@ function atDusk(map = openMap(), day = 7, population = ONE): Sim {
   return sim;
 }
 
-/** Steps until `done` holds, at most `most` ticks. */
 function stepUntil(sim: Sim, done: () => boolean, most = 10 * TICKS_PER_DAY): void {
   for (let tick = 0; tick < most && !done(); tick++) step(sim);
   expect(done()).toBe(true);
@@ -321,7 +320,6 @@ describe('the alarm', () => {
     expect(sim.monsters.alarmSide).toBe(Side.NorthWest);
     const at = Math.hypot(sim.monsters.x[0]! - campX(sim), sim.monsters.y[0]! - campY(sim));
     expect(at).toBeLessThanOrEqual(ALARM_REACH);
-    // The settler walks to its spot in the step too, at most 0.15 tiles.
     expect(at).toBeGreaterThan(ALARM_REACH - SHAMBLER_STEP - 0.15);
     stepUntil(sim, () => isDawn(sim.tick));
     expect(sim.monsters.alarmAt).toBe(first);

@@ -241,7 +241,6 @@ export interface Sim {
   readonly villagers: Villagers;
   readonly households: Households;
   readonly monsters: Monsters;
-  /** The population's `strayNight`, or null. */
   readonly strayNight: StrayNight | null;
   readonly animals: Animals;
   readonly orders: Orders;

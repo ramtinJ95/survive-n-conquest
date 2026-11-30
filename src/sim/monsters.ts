@@ -189,7 +189,6 @@ export function strayTiles(sim: Sim, clear: boolean): number {
         const dx = tx + 0.5 - campX;
         const dy = ty + 0.5 - campY;
         const distance = dx * dx + dy * dy;
-        // The first ring takes its near edge, and a wider one leaves out what the ring before it held.
         if (distance > far * far || distance < near * near || (near > STRAY_RING.near && distance === near * near)) continue;
         const tile = ty * size + tx;
         if (!walkable(map, tile) || flow.next[tile] === -1) continue;
@@ -240,12 +239,8 @@ export function campSide(sim: Sim, x: number, y: number): Side {
 }
 
 /**
- * One tick of a shambler's walk from tile center to tile center. Walking, the
- * trail ends on the last center it reached, and it goes on along the camp's flow
- * field. Turning back, the trail ends on the next center it walks back to, and it
- * takes each off as it reaches it, to the tile it came out on. What is left of a
- * step after a center carries on toward the next, so it covers `SHAMBLER_STEP` a
- * tick. It stands on the last tile of its walk before the camp's, beside the
+ * One tick of a shambler's walk, `SHAMBLER_STEP` tiles from tile center to tile
+ * center. It stands on the last tile of its walk before the camp's, beside the
  * fire, at the tile it came out on, and where a building now stands in its way.
  */
 function shamble(sim: Sim, row: number): void {
@@ -286,11 +281,6 @@ function shamble(sim: Sim, row: number): void {
   }
 }
 
-/**
- * Turns a walking shambler back. A shambler on the last center it reached takes it
- * off its trail, so it walks to the one before. One between two centers walks back
- * to the last it reached first.
- */
 function turnBack(sim: Sim, row: number): void {
   const { monsters } = sim;
   const { size } = sim.map;
@@ -339,7 +329,6 @@ export function moveMonsters(sim: Sim, night: boolean, dusk: boolean, dawn: bool
     const now = state[row];
     if (now === MonsterState.Gone) continue;
     if (now === MonsterState.Looping) {
-      // The benchmark's walk, kept as it was before strays so its runs compare with earlier ones: toward the next tile of the tile it stands on, and in again at an entrance from the goal.
       const tile = tileAt(map, x[row]!, y[row]!);
       if (tile === goal) {
         standOnTile(map, monsters, row, entrances[draw(map, monsters, row) % entranceCount]!);

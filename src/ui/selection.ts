@@ -320,7 +320,7 @@ export const DOING_WORDS = {
   },
 } as const satisfies Readonly<Record<string, DoingWords>>;
 
-/** What a shambler does, in words, by its `MonsterState`. 7.2 adds attacking. */
+/** What a shambler does, in words, by its `MonsterState`. */
 export const SHAMBLER_WORDS: Readonly<Record<typeof MonsterState.Walking | typeof MonsterState.TurningBack, string>> = {
   [MonsterState.Walking]: 'Walking to the settlement',
   [MonsterState.TurningBack]: 'Turning back',

@@ -136,8 +136,8 @@ const RUNS = ['spring', 'winter', ...(FARM_GRID === 0 ? [] : ['harvest'])].filte
  * The night run warms up the winter run's settlement to the dusk of day 10, the first winter day, on the 512 map, with
  * no looping monsters. At that dusk `NIGHT.strays` shamblers come out under stage 7's rules, as `strayNight` sets them,
  * on the few tiles of the ring that lie 20 tiles clear of the settlement that covers the map. It measures from that dusk to
- * `NIGHT.afterDawn` ticks after the dawn, so the shamblers come out, walk, turn back, and fall in the measured ticks. It
- * has no levy before 7.4 rings one. `--no-night` leaves it out, and `--night-strays n` puts out n in place of 3000.
+ * `NIGHT.afterDawn` ticks after the dawn, so the shamblers come out, walk, turn back, and fall in the measured ticks.
+ * `--no-night` leaves it out, and `--night-strays n` puts out n in place of 3000.
  */
 const NIGHT_STRAYS_AT = process.argv.indexOf('--night-strays');
 const NIGHT = { size: 512, day: 9, strays: NIGHT_STRAYS_AT < 0 ? MAX_MONSTERS : Number(process.argv[NIGHT_STRAYS_AT + 1]), afterDawn: 500 } as const;

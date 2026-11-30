@@ -691,7 +691,6 @@ function createSession(browser, instance, dir, evidence, gpu = false) {
       if (!worker) fail('the page runs no simulation worker');
       await worker.evaluate((tick) => self.dispatchEvent(new MessageEvent('message', { data: { kind: 'pauseAt', tick } })), tickAt(wanted));
       await page.keyboard.press(speed);
-      // The alarm of a shambler drops a running clock to 1x. A player who has read it speeds the clock up again.
       const dropped = page.getByRole('button', { name: 'Speed 1×', exact: true, pressed: true });
       while ((await this.gameMinutes(page)) !== wanted || !(await paused.isVisible())) {
         if (await diedOut.isVisible()) return;
