@@ -21,6 +21,7 @@ import {
 import { type Population, type Sim, applyCommand, createSim, step } from './sim';
 import { TileKind, walkable } from './map';
 import { mapFrom } from './testMaps';
+import { VILLAGER_STEP } from './villagers';
 
 const SIZE = 128;
 /** Open grass, with water on the tiles `water` names. */
@@ -320,7 +321,7 @@ describe('the alarm', () => {
     expect(sim.monsters.alarmSide).toBe(Side.NorthWest);
     const at = Math.hypot(sim.monsters.x[0]! - campX(sim), sim.monsters.y[0]! - campY(sim));
     expect(at).toBeLessThanOrEqual(ALARM_REACH);
-    expect(at).toBeGreaterThan(ALARM_REACH - SHAMBLER_STEP - 0.15);
+    expect(at).toBeGreaterThan(ALARM_REACH - SHAMBLER_STEP - VILLAGER_STEP);
     stepUntil(sim, () => isDawn(sim.tick));
     expect(sim.monsters.alarmAt).toBe(first);
   });

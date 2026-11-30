@@ -6,21 +6,11 @@
 // reaches the camp, or would if nothing stopped it, at `SHAMBLER_STEP` along that walk from its dusk; when it turned back
 // and fell; and the seconds from the alarm to that arrival at 1×, and from the start of the game to its fall at 8×.
 import { TICKS_PER_SECOND, dayIndexAt, seasonAt } from '../src/sim/calendar';
-import { MonsterState, SHAMBLER_STEP, Side, campSide, straysOn } from '../src/sim/monsters';
+import { MonsterState, SHAMBLER_STEP, type Side, campSide, straysOn } from '../src/sim/monsters';
 import { generateMap } from '../src/sim/mapgen';
 import { SETTLERS, type Sim, createSim, step } from '../src/sim/sim';
+import { SIDE_WORDS } from '../src/ui/news';
 import { play, when, yearsEnd } from './settlement-years';
-
-const SIDE_NAMES: Readonly<Record<Side, string>> = {
-  [Side.East]: 'east',
-  [Side.NorthEast]: 'north east',
-  [Side.North]: 'north',
-  [Side.NorthWest]: 'north west',
-  [Side.West]: 'west',
-  [Side.SouthWest]: 'south west',
-  [Side.South]: 'south',
-  [Side.SouthEast]: 'south east',
-};
 
 interface Stray {
   readonly row: number;
@@ -110,7 +100,7 @@ if (process.argv.includes('--json')) {
     const alarm = stray.alarm >= 0 ? `${stray.alarm} (${when(stray.alarm)})` : 'none';
     const warning = stray.alarm >= 0 ? `${seconds((stray.arrived >= 0 ? stray.arrived : stray.wouldArrive) - stray.alarm)} s` : 'no alarm';
     console.log(
-      `| day ${dayIndexAt(stray.out) + 1} ${seasonAt(stray.out)} | ${stray.out} (${when(stray.out)}) | (${stray.tile % size}, ${Math.floor(stray.tile / size)}) | ${stray.distance.toFixed(1)} | ${stray.walk.toFixed(1)} | ${SIDE_NAMES[stray.side]} | ${alarm} | ${reach} | ` +
+      `| day ${dayIndexAt(stray.out) + 1} ${seasonAt(stray.out)} | ${stray.out} (${when(stray.out)}) | (${stray.tile % size}, ${Math.floor(stray.tile / size)}) | ${stray.distance.toFixed(1)} | ${stray.walk.toFixed(1)} | ${SIDE_WORDS[stray.side]} | ${alarm} | ${reach} | ` +
         `${stray.turned >= 0 ? `${stray.turned} (${when(stray.turned)})` : 'no'} | ${stray.fell >= 0 ? `${stray.fell} (${when(stray.fell)})` : 'no'} | ${stray.fellAt >= 0 ? stray.fellAt.toFixed(1) : '-'} | ${warning} | ${stray.fell >= 0 ? at8x(stray.fell) : '-'} |`,
     );
   }

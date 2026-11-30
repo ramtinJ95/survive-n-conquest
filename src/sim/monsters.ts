@@ -189,7 +189,7 @@ export function strayTiles(sim: Sim, clear: boolean): number {
         const dx = tx + 0.5 - campX;
         const dy = ty + 0.5 - campY;
         const distance = dx * dx + dy * dy;
-        if (distance > far * far || distance < near * near || (near > STRAY_RING.near && distance === near * near)) continue;
+        if (distance > far * far || distance < near * near) continue;
         const tile = ty * size + tx;
         if (!walkable(map, tile) || flow.next[tile] === -1) continue;
         if (clear && nearSettlement(sim, tx + 0.5, ty + 0.5, CLEAR_OF)) continue;
@@ -329,6 +329,7 @@ export function moveMonsters(sim: Sim, night: boolean, dusk: boolean, dawn: bool
     const now = state[row];
     if (now === MonsterState.Gone) continue;
     if (now === MonsterState.Looping) {
+      // Inline: a call per row raised the benchmark's median tick by 0.04 ms.
       const tile = tileAt(map, x[row]!, y[row]!);
       if (tile === goal) {
         standOnTile(map, monsters, row, entrances[draw(map, monsters, row) % entranceCount]!);
