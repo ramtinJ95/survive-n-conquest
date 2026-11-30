@@ -256,7 +256,8 @@ function shamble(sim: Sim, row: number): void {
     const to = back ? at : flow.next[at]!;
     if (back) {
       const here = tileAt(map, x[row]!, y[row]!);
-      if (here !== to && !stepAllowed(map, here, to)) return;
+      const apart = Math.max(Math.abs((here % size) - (to % size)), Math.abs(Math.floor(here / size) - Math.floor(to / size)));
+      if (here !== to && (apart > 1 || !stepAllowed(map, here, to))) return;
     } else if (to < 0 || to === flow.goal) return;
     const toX = (to % size) + 0.5;
     const toY = Math.floor(to / size) + 0.5;

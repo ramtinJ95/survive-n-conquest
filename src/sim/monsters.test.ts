@@ -245,7 +245,7 @@ describe('a stray', () => {
     expect(Math.hypot(sim.monsters.x[0]! - lx, sim.monsters.y[0]! - ly)).toBeCloseTo(before - SHAMBLER_STEP, 4);
   });
 
-  it('stands rather than walk back through a building finished on its way, and walks on after one moved it onto its trail', () => {
+  it('stands rather than walk back through a building finished on its way, walks on after one moved it onto its trail, and stands when one moved it off its trail', () => {
     const blocked = walkedToDawn();
     step(blocked);
     const ahead = trailOf(blocked).at(-3)!;
@@ -265,6 +265,17 @@ describe('a stray', () => {
     const length = moved.monsters.trailLength[0]!;
     for (let tick = 0; tick < 100; tick++) step(moved);
     expect(moved.monsters.trailLength[0]!).toBeLessThan(length - 2);
+
+    const cut = walkedToDawn();
+    step(cut);
+    const [nx, ny] = centerOf(trailOf(cut).at(-1)!);
+    cut.monsters.x[0] = nx + 3;
+    cut.monsters.y[0] = ny;
+    settleTrail(cut, 0);
+    step(cut);
+    const [sx, sy] = [cut.monsters.x[0], cut.monsters.y[0]];
+    for (let tick = 0; tick < 50; tick++) step(cut);
+    expect([cut.monsters.x[0], cut.monsters.y[0]]).toEqual([sx, sy]);
   });
 
   it('loses 1 health every 30 ticks from the dawn and is gone 450 ticks after it', () => {
