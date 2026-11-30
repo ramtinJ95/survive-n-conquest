@@ -15,10 +15,10 @@ The agreed design is in `docs/design.md`. Each stage has a brief in `docs/design
 
 - The milestone is a list of stages. A stage is three to six pull requests.
 - A pull request adds one behavior that a person can watch work. One clip proves it. A review takes about fifteen minutes.
-- Each stage opens with a brief in `docs/design/stage-<n>-<name>.md`. The brief states the rules, the numbers, and the pull requests of the stage. No code for a stage starts before the owner accepts its brief.
+- Each stage opens with a brief in `docs/design/stage-<n>-<name>.md`. The brief states the rules, the numbers, and the pull requests of the stage. No code for a stage starts before its brief is accepted.
 - Each stage ends with a demo summary. It embeds only the stage's demo set, which lives on the `pr-media` branch under `stage-<n>/`. A demo set is at most 15 MB: one short clip for each pull request of the stage, and the few screenshots the summary needs.
-- Pull request media lives on `pr-media` only until its stage closes. When the owner has accepted a stage's demo summary, the orchestrator orders a rewrite of `pr-media` to one fresh commit. That commit keeps the demo set of each closed stage and the folders of pull requests whose stage is still open, and nothing else. The pictures in the merged pull requests of the closed stage go blank, and their text stays.
-- The rewrite is the only force-push in the project. It happens only at a stage's close, after the owner accepted the demo summary, and it never touches `main`. The verification skill holds the recipe.
+- Pull request media lives on `pr-media` only until its stage closes. When a stage's demo summary is accepted, the orchestrator orders a rewrite of `pr-media` to one fresh commit. That commit keeps the demo set of each closed stage and the folders of pull requests whose stage is still open, and nothing else. The pictures in the merged pull requests of the closed stage go blank, and their text stays.
+- The rewrite is the only force-push in the project. It happens only at a stage's close, after the demo summary is accepted, and it never touches `main`. The verification skill holds the recipe.
 - Before its demo summary, each stage runs a full sweep: every scenario the skill's `list` prints. The orchestrator splits it into as many parts as rj-firebat has room for, three where it can, and starts each in its own builder pylon on rj-firebat with 6 CPUs, all at once. The scenarios take about 5 hours in all, so three parts take about 1 h 45 min, and two about 2.5 to 3 hours. The skill's "Speed" gives the split. The demo summary reports every scenario's checks and every failure. A failure becomes a fix pull request before the stage closes.
 
 ## Who does the work
@@ -70,6 +70,8 @@ Two kinds of pull request always wait for the owner.
 
 - A stage brief.
 - A change to a decision in `docs/design.md`.
+
+On 2026-11-30 the owner let the orchestrator accept and merge the briefs and the demo summaries of stages 7 to 10 itself, and order the rewrite of `pr-media` at each of those stages' close. The owner reads them when they play the game after stage 10. A change to a decision in `docs/design.md` still waits for the owner.
 
 Feedback after a merge becomes a fix pull request with before and after captures.
 
