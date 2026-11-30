@@ -298,7 +298,7 @@ interface YearRow {
   /** The living aged under 10, 10 to 15, 16 to 49, and 50 or more. */
   bands: [number, number, number, number];
   born: number;
-  died: { hunger: number; cold: number; old: number };
+  died: { hunger: number; cold: number; old: number; shambler: number };
   housed: number;
   homeless: number;
   formed: number;
@@ -385,7 +385,7 @@ function countBrakes(sim: Sim, brakes: Record<Brake, number>): void {
 
 function emptyRow(year: number): YearRow {
   return {
-    year, bands: [0, 0, 0, 0], born: 0, died: { hunger: 0, cold: 0, old: 0 }, housed: 0, homeless: 0, formed: 0, singles: 0, meals: 0, due: 0,
+    year, bands: [0, 0, 0, 0], born: 0, died: { hunger: 0, cold: 0, old: 0, shambler: 0 }, housed: 0, homeless: 0, formed: 0, singles: 0, meals: 0, due: 0,
     food: 0, homeFood: 0, firewood: 0, homeFirewood: 0, buildings: { house: 0, hut: 0, barn: 0, lodge: 0, woodshed: 0, tailor: 0, farm: 0 }, rows: 0, workers: 0, mouths: 0,
     brakes: { 'no house': 0, full: 0, couple: 0, age: 0, wanting: 0, gap: 0, drawn: 0, cap: 0, born: 0 },
   };
@@ -404,7 +404,7 @@ function close(sim: Sim, row: YearRow, last: Sim['tally']): YearRow {
   }
   const r = readingOf(sim);
   row.born = t.births - last.births;
-  row.died = { hunger: t.starved - last.starved, cold: t.froze - last.froze, old: t.oldAge - last.oldAge };
+  row.died = { hunger: t.starved - last.starved, cold: t.froze - last.froze, old: t.oldAge - last.oldAge, shambler: t.killed - last.killed };
   row.housed = r.households - r.homeless;
   row.homeless = r.homeless;
   row.formed = t.paired - last.paired;
@@ -443,7 +443,7 @@ function morning(sim: Sim, r: Reading): string {
   return `living ${r.living}, without a job ${r.withoutJob}, food ${r.commonFood} (${days} days) and ${r.homeFood} at home, at the camp ${r.homeless}, hut places ${huts || '-'}`;
 }
 
-const CAUSE_WORDS: Record<number, string> = { [Cause.Hunger]: 'starved', [Cause.Cold]: 'froze', [Cause.OldAge]: 'died of old age' };
+const CAUSE_WORDS: Record<number, string> = { [Cause.Hunger]: 'starved', [Cause.Cold]: 'froze', [Cause.OldAge]: 'died of old age', [Cause.Shambler]: 'killed by a shambler' };
 
 /** Plays year 1's orders, then the rule from year 2 at `hour`, for `ticks` ticks or until nobody lives. */
 export function play({ hour, ticks, birthsOffFrom, log: logging = false, farmsFrom, watch }: Options): Run {
@@ -543,14 +543,15 @@ export function play({ hour, ticks, birthsOffFrom, log: logging = false, farmsFr
   };
 }
 
-const total = (run: Run) => run.rows.reduce((d, r) => ({ hunger: d.hunger + r.died.hunger, cold: d.cold + r.died.cold, old: d.old + r.died.old }), { hunger: 0, cold: 0, old: 0 });
+const total = (run: Run) =>
+  run.rows.reduce((d, r) => ({ hunger: d.hunger + r.died.hunger, cold: d.cold + r.died.cold, old: d.old + r.died.old, shambler: d.shambler + r.died.shambler }), { hunger: 0, cold: 0, old: 0, shambler: 0 });
 export const hhmm = (hour: number) => `${String(hour).padStart(2, '0')}:00`;
 
 function summary(run: Run): string {
   const died = total(run);
   const end = run.rows.at(-1)!;
   const off = run.birthsOffFrom === null ? 'births on' : `births off from year ${run.birthsOffFrom}`;
-  return `Seed ${SEED}, the rule at ${hhmm(run.hour)}, ${off}: ${run.over ? `nobody lives from ${run.over}` : `${end.mouths} living at the end of year ${end.year}`}; most living ${run.peak}; died of hunger ${died.hunger}, of cold ${died.cold}, of old age ${died.old}.`;
+  return `Seed ${SEED}, the rule at ${hhmm(run.hour)}, ${off}: ${run.over ? `nobody lives from ${run.over}` : `${end.mouths} living at the end of year ${end.year}`}; most living ${run.peak}; died of hunger ${died.hunger}, of cold ${died.cold}, of old age ${died.old}, killed by a shambler ${died.shambler}.`;
 }
 
 const firstYear = (run: Run, holds: (r: YearRow) => boolean) => run.rows.find(holds)?.year ?? 'none';
@@ -563,10 +564,10 @@ function report(born: Run, off: Run): string[] {
   const out = [`## Table 1. ${summary(born)}`, ''];
   out.push(
     ...table(
-      ['year', '<10', '10-15', '16-49', '50+', 'born', 'starved', 'froze', 'old age', 'housed', 'at camp', 'formed', 'singles 16+', 'meals/due', 'food barns+camp/homes', 'firewood stores/homes', 'house/hut/barn/lodge/shed/tailor', 'rows'],
+      ['year', '<10', '10-15', '16-49', '50+', 'born', 'starved', 'froze', 'old age', 'shambler', 'housed', 'at camp', 'formed', 'singles 16+', 'meals/due', 'food barns+camp/homes', 'firewood stores/homes', 'house/hut/barn/lodge/shed/tailor', 'rows'],
       born.rows.map((r) => {
         const b = r.buildings;
-        return [r.year, ...r.bands, r.born, r.died.hunger, r.died.cold, r.died.old, r.housed, r.homeless, r.formed, r.singles, `${r.meals}/${r.due}`, `${r.food}/${r.homeFood}`, `${r.firewood}/${r.homeFirewood}`, `${b.house}/${b.hut}/${b.barn}/${b.lodge}/${b.woodshed}/${b.tailor}`, r.rows];
+        return [r.year, ...r.bands, r.born, r.died.hunger, r.died.cold, r.died.old, r.died.shambler, r.housed, r.homeless, r.formed, r.singles, `${r.meals}/${r.due}`, `${r.food}/${r.homeFood}`, `${r.firewood}/${r.homeFirewood}`, `${b.house}/${b.hut}/${b.barn}/${b.lodge}/${b.woodshed}/${b.tailor}`, r.rows];
       }),
     ),
   );
@@ -575,7 +576,7 @@ function report(born: Run, off: Run): string[] {
   out.push('', '## The brakes on births', '', 'Household dawns by the first reason no child was born.', '');
   out.push(...table(['year', ...BRAKES], born.rows.map((r) => [r.year, ...BRAKES.map((k) => r.brakes[k])])));
   out.push('', `## Table 2. ${summary(off)}`, '');
-  out.push(...table(['year', 'workers', 'mouths', 'meals/due', 'starved', 'froze', 'old age'], off.rows.map((r) => [r.year, r.workers, r.mouths, `${r.meals}/${r.due}`, r.died.hunger, r.died.cold, r.died.old])));
+  out.push(...table(['year', 'workers', 'mouths', 'meals/due', 'starved', 'froze', 'old age', 'shambler'], off.rows.map((r) => [r.year, r.workers, r.mouths, `${r.meals}/${r.due}`, r.died.hunger, r.died.cold, r.died.old, r.died.shambler])));
   const from = off.birthsOffFrom!;
   out.push(
     '',
@@ -587,10 +588,10 @@ function report(born: Run, off: Run): string[] {
 function hoursReport(runs: Run[]): string[] {
   const out = ['## The rule at four hours, births on', '', ...runs.map(summary), ''];
   const years = Math.max(...runs.map((r) => r.rows.length));
-  const header = ['year', ...runs.flatMap((r) => [`${hhmm(r.hour)} living`, 'starved/froze/old age'])];
+  const header = ['year', ...runs.flatMap((r) => [`${hhmm(r.hour)} living`, 'starved/froze/old age/shambler'])];
   const rows = Array.from({ length: years }, (_, i) => [i + 1, ...runs.flatMap((run) => {
     const r = run.rows[i];
-    return r ? [r.mouths, `${r.died.hunger}/${r.died.cold}/${r.died.old}`] : ['-', '-'];
+    return r ? [r.mouths, `${r.died.hunger}/${r.died.cold}/${r.died.old}/${r.died.shambler}`] : ['-', '-'];
   })]);
   return [...out, ...table(header, rows)];
 }
