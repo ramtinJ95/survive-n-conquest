@@ -874,6 +874,8 @@ const SEEDS = ['7', '2026'];
 const SWARM = '?swarm=on';
 /** Deer move between two pictures a check compares, so a page whose check needs the same scene twice leaves them out. */
 const NO_DEER = 'deer=off';
+/** No stray on any night, for a page whose checks of the settlers at the fire predate the strays. */
+const NO_STRAYS = 'strays=off';
 /** One wheel turn of this many pixels zooms the opening view in on the camp. A wheel zoom lands on the same view on every run. */
 const SETTLER_VIEW_WHEEL = -900;
 /** A pixel differs between the settlers and the bare map when one of its channels differs by more than this. */
@@ -3864,7 +3866,7 @@ SCENARIOS.selecting = async (session) => {
   seen.push(...cancel.errors);
 
   // The camp, chosen at noon, when the settlers have wandered off it, and kept to midnight, and the mark by day, at night, and on snow, from the opening view.
-  const camp = await session.open(CLIP, { search: FED });
+  const camp = await session.open(CLIP, { search: `${FED}&${NO_STRAYS}` });
   const c = camp.page;
   const measureMark = async (where, label) => {
     const withMark = await session.screenshot(c, `selecting-${label}`);
