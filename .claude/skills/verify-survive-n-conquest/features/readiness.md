@@ -25,7 +25,7 @@ From the first tick of autumn, day 7, to the last winter dusk, on day 12, a pane
 Preconditions:
 
 - `$V doctor` passes, or you use `$V run readiness`, which runs doctor itself.
-- The first page opens at 960 by 540 on `?seed=7&food=200` with the settlers, recorded, and `clock: 'paused'`. The second opens at 960 by 540 on `?seed=7`, not recorded.
+- The first page opens at 960 by 540 on `?seed=7&food=200&strays=off` with the settlers, recorded, and `clock: 'paused'`. With the strays, the shamblers of the nights of days 7 to 9 kill the four settlers of the two households at the camp, and on day 10 the reading counts 0 cold tonight and the news names nobody cold. The second opens at 960 by 540 on `?seed=7`, not recorded.
 
 - **Give the orders.** `takeForageView` takes `COLD_ORDER_VIEW` and gives the orders there, at 08:00 with the clock paused. It gives the cold scenario's Chop, Quarry, and Stockpile drags, the woodshed, and the first house of `COLD_ORDERS`. `at day 1 08:00 the orders mark ...` reads the status line after each and the clock, which has not moved, and `... in spring the reading of readiness is hidden` reads the panel. The wheel then brings the camera to the near view.
 - **Read the panel come.** `reach` stops at 20:00 on day 6 and at 00:30 on day 7. The checks read the panel hidden, then shown with its title and its four rows.

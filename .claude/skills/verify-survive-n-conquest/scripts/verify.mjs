@@ -7778,7 +7778,8 @@ SCENARIOS.readiness = async (session) => {
   const { reads, text, uiBoxes, click } = selectionDriver(session);
   const { lines } = hungerDriver(session);
   const at = async (page) => clockText(await session.gameMinutes(page));
-  const play = await session.open(CLIP, { record: true, search: COLD_SEARCH, clock: 'paused' });
+  // From the night of day 7 the strays kill the settlers at the camp, and the winter checks count them cold on day 10.
+  const play = await session.open(CLIP, { record: true, search: `${COLD_SEARCH}&${NO_STRAYS}`, clock: 'paused' });
   const { page } = play;
   const away = () => page.mouse.move(CLIP.width - 5, CLIP.height - 5);
   const reading = () =>
