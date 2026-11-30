@@ -22,6 +22,7 @@ import { type Population, type Sim, applyCommand, createSim, populationFor, step
 import { TileKind, walkable } from './map';
 import { mapFrom } from './testMaps';
 import { VILLAGER_STEP } from './villagers';
+import { VillagerState } from './villagerState';
 
 const SIZE = 128;
 /** Open grass, with water on the tiles `water` names. */
@@ -29,6 +30,8 @@ function openMap(water: (x: number, y: number) => boolean = () => false) {
   return mapFrom(Array.from({ length: SIZE }, (_, y) => Array.from({ length: SIZE }, (_, x) => (water(x, y) ? '~' : '.')).join('')));
 }
 const ONE: Population = { villagers: 1, monsters: 0, animals: false };
+/** No settler for a stray to see, so it walks to the camp and back undisturbed. */
+const NOBODY_HERE: Population = { villagers: 0, monsters: 0, animals: false };
 
 /** The first tick of the night of day index `day`. */
 const duskOf = (day: number) => {
@@ -162,9 +165,7 @@ describe('the tile a stray comes out on', () => {
 
 describe('a stray', () => {
   it('comes out at dusk with full health, walks 0.5 tiles a second toward the camp, and stands on the last tile before it', () => {
-    const sim = atDusk();
-    sim.villagers.x[0] = 4.5;
-    sim.villagers.y[0] = 4.5;
+    const sim = atDusk(openMap(), 7, NOBODY_HERE);
     comeOut(sim, 6, 1);
     const [row] = living(sim);
     expect(row).toBe(0);
@@ -197,9 +198,7 @@ describe('a stray', () => {
   });
 
   it('turns back at dawn toward the tile it came out on, along the way it came', () => {
-    const sim = atDusk();
-    sim.villagers.x[0] = 4.5;
-    sim.villagers.y[0] = 4.5;
+    const sim = atDusk(openMap(), 7, NOBODY_HERE);
     comeOut(sim, 6, 1);
     const home = sim.monsters.home[0]!;
     const path: number[] = [];
@@ -221,9 +220,7 @@ describe('a stray', () => {
 
   /** A stray put out at the dusk of day 7 on the open map, its settler away in a corner, with the clock at the next dawn. */
   function walkedToDawn() {
-    const sim = atDusk();
-    sim.villagers.x[0] = 4.5;
-    sim.villagers.y[0] = 4.5;
+    const sim = atDusk(openMap(), 7, NOBODY_HERE);
     comeOut(sim, 6, 1);
     stepUntil(sim, () => isDawn(sim.tick));
     return sim;
@@ -279,7 +276,7 @@ describe('a stray', () => {
   });
 
   it('loses 1 health every 30 ticks from the dawn and is gone 450 ticks after it', () => {
-    const sim = atDusk();
+    const sim = atDusk(openMap(), 7, NOBODY_HERE);
     comeOut(sim, 6, 1);
     stepUntil(sim, () => isDawn(sim.tick));
     const dawn = sim.tick;
@@ -328,6 +325,7 @@ describe('the alarm', () => {
       step(sim);
     }
     const first = sim.monsters.alarmAt;
+    sim.villagers.state[0] = VillagerState.Inside;
     expect(first).toBeGreaterThan(sim.monsters.duskAt);
     expect(sim.monsters.alarmSide).toBe(Side.NorthWest);
     const at = Math.hypot(sim.monsters.x[0]! - campX(sim), sim.monsters.y[0]! - campY(sim));
@@ -390,7 +388,7 @@ describe('the benchmark load', () => {
   });
 
   it('keeps its looping rows beside the strays of a game with both, and loses none at dawn', () => {
-    const sim = atDusk(openMap(), 7, { villagers: 1, monsters: 5, animals: false });
+    const sim = atDusk(openMap(), 7, { ...NOBODY_HERE, monsters: 5 });
     expect(living(sim)).toEqual([0, 1, 2, 3, 4]);
     step(sim);
     step(sim);

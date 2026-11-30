@@ -1,13 +1,16 @@
 import { AnimalState, MAX_ANIMALS, grazes } from './animals';
+import { GROWN_AGE, ageAt } from './aging';
 import { nearestDoor } from './buildings';
 import { TICKS_PER_SECOND } from './calendar';
+import { CAMP_RADIUS } from './camp';
+import { NEVER_STRUCK, VILLAGER_HEALTH, campFoe, villagerBlow } from './combat';
 import { isColdNight } from './daylight';
 import { EATING, wantsMeal } from './eating';
 import type { FlowField } from './flowField';
 import { Good, putDownHeld } from './goods';
 import { NO_HOME, houseOf, loseMember } from './households';
 import { loseWorker, works } from './jobs';
-import { type TileMap, sideOf, stepAllowed, tileAt, walkable } from './map';
+import { type TileMap, canStep, sideOf, stepAllowed, tileAt, walkable } from './map';
 import { hashUnit } from './noise';
 import { NAMES, Sex } from './names';
 import { COLD, HUNGER, type Need, WARM_SOURCES, eat, lightFire, meetNeed, storeOf, wanting, warmth } from './needs';
@@ -111,6 +114,12 @@ export interface Villagers {
   /** The ids of each villager's mother and father, or -1 for a settler the map started with. An id stays valid after the parent's death. */
   readonly mother: Int32Array;
   readonly father: Int32Array;
+  /** Each villager's health, `VILLAGER_HEALTH` while it is not wounded. */
+  readonly health: Uint8Array;
+  /** The tick of each villager's last blow. */
+  readonly blowAt: Int32Array;
+  /** The shambler row a villager at the awake camp fights or walks away from, or -1. */
+  readonly foe: Int16Array;
 }
 
 function draw(map: TileMap, villagers: Villagers, id: number): number {
@@ -217,6 +226,9 @@ export function createVillagers(): Villagers {
     child: new Uint8Array(rows),
     mother: new Int32Array(rows).fill(-1),
     father: new Int32Array(rows).fill(-1),
+    health: new Uint8Array(rows),
+    blowAt: new Int32Array(rows).fill(NEVER_STRUCK),
+    foe: new Int16Array(rows).fill(-1),
   };
   return villagers;
 }
@@ -249,17 +261,8 @@ export function addVillager(villagers: Villagers, map: TileMap, camp: FlowField,
   villagers.child[id] = Number(settler.child);
   villagers.mother[id] = settler.mother;
   villagers.father[id] = settler.father;
+  villagers.health[id] = VILLAGER_HEALTH;
   return id;
-}
-
-/**
- * Whether a step shorter than a tile may go from one position to another. Like
- * a flow field route, it cuts a corner only when both tiles beside it are walkable.
- */
-function canStep(map: TileMap, fromX: number, fromY: number, toX: number, toY: number): boolean {
-  if (!walkable(map, tileAt(map, toX, toY))) return false;
-  const turnsCorner = Math.floor(fromX) !== Math.floor(toX) && Math.floor(fromY) !== Math.floor(toY);
-  return !turnsCorner || (walkable(map, tileAt(map, toX, fromY)) && walkable(map, tileAt(map, fromX, toY)));
 }
 
 /** One step toward a point. Returns false when the villager is already there or the step is blocked. */
@@ -351,14 +354,14 @@ function play(sim: Sim, id: number, home: number, thinks: boolean): void {
 
 /**
  * By night, walks the villager along the camp's flow field to the camp center,
- * where it takes its meal and its night is judged, then straight out to its
- * spot, where it stays. A villager with no walk to the camp stays where it stands.
+ * where it takes its meal and its night is judged, then keeps the camp there.
+ * A villager with no walk to the camp stays where it stands.
  */
 function goToCamp(sim: Sim, id: number): void {
   const { map, flow, villagers } = sim;
   const { x, y, state } = villagers;
-  if (state[id] === VillagerState.Settling) {
-    stepToward(map, villagers, id, villagers.spotX[id]!, villagers.spotY[id]!);
+  if (atCamp(state[id]!)) {
+    keepCamp(sim, id);
     return;
   }
   const tile = tileAt(map, x[id]!, y[id]!);
@@ -367,14 +370,52 @@ function goToCamp(sim: Sim, id: number): void {
   if (tile === flow.goal && x[id] === centerX && y[id] === centerY) {
     state[id] = VillagerState.Settling;
     comeHome(sim, id, CAMP_STORE);
-    if (state[id] === VillagerState.Settling) stepToward(map, villagers, id, villagers.spotX[id]!, villagers.spotY[id]!);
+    if (state[id] === VillagerState.Settling) keepCamp(sim, id);
     return;
   }
   stepHome(sim, id);
 }
 
+/** Whether the villager reached the camp center tonight and stays at the camp. */
+function atCamp(state: number): boolean {
+  return state === VillagerState.Settling || state === VillagerState.Fighting || state === VillagerState.Fleeing;
+}
+
+/**
+ * One tick of a villager at the camp by night. While the camp sleeps it walks
+ * straight to its spot and stays there. While the camp is awake and a shambler
+ * hunts on its ground, an adult fights it, walking up until its blow reaches,
+ * and anyone younger walks away from it to the edge of the camp's disc on the
+ * far side of the center.
+ */
+function keepCamp(sim: Sim, id: number): void {
+  const { map, flow, villagers, monsters } = sim;
+  const foe = monsters.campAwake ? campFoe(sim, id) : -1;
+  if (foe < 0) {
+    villagers.state[id] = VillagerState.Settling;
+    villagers.foe[id] = -1;
+    stepToward(map, villagers, id, villagers.spotX[id]!, villagers.spotY[id]!);
+    return;
+  }
+  const foeX = monsters.x[foe]!;
+  const foeY = monsters.y[foe]!;
+  if (ageAt(villagers, id, sim.tick) >= GROWN_AGE) {
+    villagers.state[id] = VillagerState.Fighting;
+    const reach = villagerBlow(villagers, id).reach;
+    if ((villagers.x[id]! - foeX) ** 2 + (villagers.y[id]! - foeY) ** 2 > reach * reach) stepToward(map, villagers, id, foeX, foeY);
+    return;
+  }
+  villagers.state[id] = VillagerState.Fleeing;
+  const centerX = (flow.goal % map.size) + 0.5;
+  const centerY = Math.floor(flow.goal / map.size) + 0.5;
+  const awayX = centerX - foeX;
+  const awayY = centerY - foeY;
+  const away = Math.sqrt(awayX * awayX + awayY * awayY);
+  if (away > 0) stepToward(map, villagers, id, Math.fround(centerX + (awayX / away) * CAMP_RADIUS), Math.fround(centerY + (awayY / away) * CAMP_RADIUS));
+}
+
 function atNight(state: number): boolean {
-  return state === VillagerState.GoingToCamp || state === VillagerState.Settling || state === VillagerState.GoingIn || state === VillagerState.Inside;
+  return state === VillagerState.GoingToCamp || atCamp(state) || state === VillagerState.GoingIn || state === VillagerState.Inside;
 }
 
 /**
@@ -476,7 +517,8 @@ export function judgeNight(sim: Sim, id: number, store: number): void {
  */
 function daybreak(sim: Sim, id: number): void {
   const { villagers } = sim;
-  const came = villagers.state[id] === VillagerState.Settling || villagers.state[id] === VillagerState.Inside;
+  const came = atCamp(villagers.state[id]!) || villagers.state[id] === VillagerState.Inside;
+  villagers.foe[id] = -1;
   if (!came) {
     missMeal(sim, id);
     if (villagers.state[id] !== VillagerState.Dead) judgeNight(sim, id, -1);

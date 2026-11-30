@@ -3,7 +3,7 @@ import { LOGS_PER_TREE, STONE_PER_ROCK } from './gathering';
 import { Good } from './goods';
 import { generateMap } from './mapgen';
 import { SiteState, type TileArea } from './orders';
-import { type Command, SETTLERS, type Sim, applyCommand, createSim, step } from './sim';
+import { type Command, type Population, SETTLERS, type Sim, applyCommand, createSim, step } from './sim';
 import { CAMP_FIREWOOD_LIMIT, HOUSE_FIREWOOD_LIMIT } from './stores';
 
 /**
@@ -237,12 +237,13 @@ export function winterYearCommands({ houses, layout, tailor }: { readonly houses
 }
 
 /**
- * A simulation on seed 7 with the year's first commands, the slot of its
+ * A simulation on seed 7 of `population`, the settlers of a new game unless
+ * given, with the year's first commands, the slot of its
  * lodge, and a step that gives the commands that wait for the lodge right
  * after the tick that finishes it. Throws on a refused command.
  */
-export function playWinterYear(year: WinterYear): { readonly sim: Sim; readonly lodge: number; readonly step: () => void } {
-  const sim = createSim(generateMap(FIRST_YEAR_SEED), SETTLERS);
+export function playWinterYear(year: WinterYear, population: Population = SETTLERS): { readonly sim: Sim; readonly lodge: number; readonly step: () => void } {
+  const sim = createSim(generateMap(FIRST_YEAR_SEED), population);
   const give = (command: Command) => {
     const outcome = applyCommand(sim, command);
     if (!outcome?.ok) throw new Error(`refused at tick ${sim.tick}: ${JSON.stringify(command)} ${JSON.stringify(outcome)}`);

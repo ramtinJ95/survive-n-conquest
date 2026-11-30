@@ -50,6 +50,8 @@ describe('the news of the harvest', () => {
 describe('the news of a shambler', () => {
   it('says once a night that a shambler comes, and from which side', () => {
     const sim = createSim(mapFrom(Array.from({ length: 128 }, () => '.'.repeat(128))), { villagers: 1, monsters: 0, campFood: 100, animals: false });
+    expect(applyCommand(sim, { kind: 'place', building: Building.House, x: 64, y: 56 })).toMatchObject({ ok: true });
+    finishBuilding(sim, sim.orders.siteOf[at(sim.map, 64, 56)]!);
     const start = firstTickOf(6);
     sim.tick = start + TICKS_PER_DAY - dawnTick(seasonAt(start)) - 1;
     const { said } = listen(sim, 2 * TICKS_PER_DAY);

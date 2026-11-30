@@ -8,7 +8,7 @@ import { Good, putDown } from './goods';
 import { CUTTING, FETCHING_CROP } from './harvest';
 import { TileKind } from './map';
 import { type TileArea } from './orders';
-import { type Population, type Sim, applyCommand, createSim, step } from './sim';
+import { NO_STRAYS, type Population, type Sim, applyCommand, createSim, step } from './sim';
 import { CAMP_FOOD_LIMIT, CAMP_STORE } from './stores';
 import { TASK_KINDS } from './tasks';
 import { TILE_CHANGE_STRIDE, takeTileChanges } from './tileChanges';
@@ -51,7 +51,7 @@ const toDusk = (sim: Sim, each?: () => void) => runUntil(sim, () => isNight(sim.
 
 /** A field in the reach of a farm, all sown in the first spring, with the clock at the dawn at which the tiles are ripe, day 6. */
 function ripeField(population: Population, farm: readonly [number, number], area: TileArea, size = 30): Sim {
-  const sim = createSim(grass(size), { animals: false, ...population });
+  const sim = createSim(grass(size), { animals: false, strayNight: NO_STRAYS, ...population });
   finished(sim, Building.Farm, farm[0], farm[1]);
   field(sim, area);
   const tiles = (area.x1 - area.x0 + 1) * (area.y1 - area.y0 + 1);
@@ -116,7 +116,7 @@ describe('a farmer at the harvest', () => {
   });
 
   it('cuts the nearest ripe tile first, one after another, and none beyond its farm’s reach', () => {
-    const sim = createSim(grass(60), { villagers: 2, monsters: 0, animals: false });
+    const sim = createSim(grass(60), { villagers: 2, monsters: 0, animals: false, strayNight: NO_STRAYS });
     const west = finished(sim, Building.Farm, 20, 30);
     const edge = siteMidX(sim.orders.sites, west) + BUILDINGS[Building.Farm].reach;
     applyCommand(sim, { kind: 'setPlaces', slot: west, places: 1 });
@@ -188,7 +188,7 @@ describe('a farmer at the harvest', () => {
   });
 
   it('is idle in summer before the dawn at which its tiles are ripe, and carries no food that lies off the fields', () => {
-    const sim = createSim(grass(30), { villagers: 1, monsters: 0, animals: false });
+    const sim = createSim(grass(30), { villagers: 1, monsters: 0, animals: false, strayNight: NO_STRAYS });
     finished(sim, Building.Farm, 16, 16);
     field(sim, square(19, 16, 20, 16));
     runUntil(sim, () => sim.tally.sown === 2, TICKS_PER_DAY);

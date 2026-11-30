@@ -555,6 +555,7 @@ export const CAUSE_WORDS: Readonly<Record<Exclude<Cause, typeof Cause.None>, str
   [Cause.Hunger]: 'hunger',
   [Cause.Cold]: 'cold',
   [Cause.OldAge]: 'old age',
+  [Cause.Shambler]: 'a shambler',
 };
 
 /** What a villager is doing, in words. A dead one says what it died of, and at what age. */

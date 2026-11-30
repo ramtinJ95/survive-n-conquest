@@ -21,7 +21,7 @@ import { FORAGING } from './foraging';
 import { Good } from './goods';
 import { generateMap } from './mapgen';
 import { type Sex, nameOf } from './names';
-import { SETTLERS, type Sim, applyCommand, createSim, step } from './sim';
+import { NO_STRAYS, SETTLERS, type Sim, applyCommand, createSim, step } from './sim';
 import { SiteState } from './orders';
 import { readinessOf } from './readiness';
 import { CAMP_STORE, StoreKind, storeKind } from './stores';
@@ -29,9 +29,11 @@ import { TASK_KINDS } from './tasks';
 import { VillagerState } from './villagerState';
 
 const FORAGE = TASK_KINDS.indexOf(FORAGING) + 1;
+/** The settlers of a new game with no stray on any night, so the year plays by the rules of stage 6 that these numbers measure. */
+const NO_STRAY_YEAR = { ...SETTLERS, strayNight: NO_STRAYS };
 
 function firstYear(): Sim {
-  const sim = createSim(generateMap(FIRST_YEAR_SEED), SETTLERS);
+  const sim = createSim(generateMap(FIRST_YEAR_SEED), NO_STRAY_YEAR);
   for (const command of firstYearCommands()) expect(applyCommand(sim, command)).toMatchObject({ ok: true });
   return sim;
 }
@@ -87,7 +89,7 @@ describe('the first year on seed 7 with a hut', () => {
 
 describe('the first year on seed 7 with a barn', () => {
   function yearWith(barn: { readonly x: number; readonly y: number }) {
-    const sim = createSim(generateMap(FIRST_YEAR_SEED), SETTLERS);
+    const sim = createSim(generateMap(FIRST_YEAR_SEED), NO_STRAY_YEAR);
     for (const command of barnYearCommands(barn)) expect(applyCommand(sim, command)).toMatchObject({ ok: true });
     const slot = sim.orders.siteOf[barn.y * sim.map.size + barn.x]!;
     let barnAtAutumnsEnd = 0;
@@ -108,7 +110,7 @@ describe('the first year on seed 7 with a barn', () => {
 
 describe("the first year on seed 7 with a hunter's lodge", () => {
   function huntYear(hut: boolean) {
-    const sim = createSim(generateMap(FIRST_YEAR_SEED), SETTLERS);
+    const sim = createSim(generateMap(FIRST_YEAR_SEED), NO_STRAY_YEAR);
     for (const command of huntYearCommands({ hut })) expect(applyCommand(sim, command)).toMatchObject({ ok: true });
     const lodge = sim.orders.siteOf[FIRST_YEAR_LODGE.y * sim.map.size + FIRST_YEAR_LODGE.x]!;
     const barns = () => {
@@ -169,7 +171,7 @@ describe('the first year on seed 7 with warmth', () => {
    * night, and counts the cold nights each of those nights gave.
    */
   function winterYear(year: WinterYear) {
-    const { sim, step } = playWinterYear(year);
+    const { sim, step } = playWinterYear(year, NO_STRAY_YEAR);
     const finished = new Map<number, string>();
     const coldAtNoon: number[] = [];
     const coldBeforeNight: number[] = [];

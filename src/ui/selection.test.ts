@@ -1136,7 +1136,7 @@ describe('the mark of a building', () => {
 
 describe("a shambler's panel", () => {
   it('reads its health and whether it walks to the settlement or turns back, and rings it where it stands', () => {
-    const sim = createSim(mapFrom(Array.from({ length: 128 }, () => '.'.repeat(128))), { villagers: 1, monsters: 0, animals: false });
+    const sim = createSim(mapFrom(Array.from({ length: 128 }, () => '.'.repeat(128))), { villagers: 0, monsters: 0, animals: false });
     const start = firstTickOf(6);
     sim.tick = start + TICKS_PER_DAY - dawnTick(seasonAt(start)) - 1;
     step(sim);
