@@ -5,8 +5,8 @@ import { AnimalKind, addAnimal } from '../sim/animals';
 import { BIRTH_CHANCE, BIRTH_GAP, birthDraw } from '../sim/births';
 import { BUILDING, finishBuilding } from '../sim/building';
 import { BUILDINGS, Building } from '../sim/buildings';
-import { MINUTES_PER_DAY, OPENING_MINUTE, TICKS_PER_DAY, TICKS_PER_YEAR, TICKS_PER_YEAR_OF_AGE, dateAt, tickOfDay } from '../sim/calendar';
-import { isDawn, isNight } from '../sim/daylight';
+import { MINUTES_PER_DAY, OPENING_MINUTE, TICKS_PER_DAY, TICKS_PER_YEAR, TICKS_PER_YEAR_OF_AGE, dateAt, firstTickOf, seasonAt, tickOfDay } from '../sim/calendar';
+import { dawnTick, isDawn, isNight } from '../sim/daylight';
 import { CARRYING } from '../sim/carrying';
 import { EATING } from '../sim/eating';
 import { createFieldTiles } from '../sim/fields';
@@ -29,6 +29,7 @@ import { die } from '../sim/villagers';
 import { Cause, NO_TASK, VillagerState } from '../sim/villagerState';
 import { Stop } from '../sim/workshops';
 import { type Facts, OLDER_AGE, type Selection, keepSelection, markPlace, readPanel } from './selection';
+import { DAYLIGHT_TICKS, MonsterState, SHAMBLER_HEALTH } from '../sim/monsters';
 import { jobCounts } from './stockpiles';
 
 const task = (kind: TaskKind) => TASK_KINDS.indexOf(kind) + 1;
@@ -162,6 +163,9 @@ describe("a settler's panel", () => {
         workshopStops: new Uint8Array(MAX_SITES),
         animals: new Float32Array(0),
         animalStates: new Uint8Array(0),
+        monsters: new Float32Array(0),
+        monsterStates: new Uint8Array(0),
+        monsterHealth: new Uint8Array(0),
         workplaceBroughtIn: new Uint16Array(MAX_SITES),
         workplaceLost: new Uint16Array(MAX_SITES),
         workplaceBroughtInLastYear: new Uint16Array(MAX_SITES),
@@ -766,6 +770,9 @@ function siteFacts() {
     workshopStops: new Uint8Array(MAX_SITES),
     animals: new Float32Array(0),
     animalStates: new Uint8Array(0),
+    monsters: new Float32Array(0),
+    monsterStates: new Uint8Array(0),
+    monsterHealth: new Uint8Array(0),
     workplaceBroughtIn: new Uint16Array(MAX_SITES),
     workplaceLost: new Uint16Array(MAX_SITES),
     workplaceBroughtInLastYear: new Uint16Array(MAX_SITES),
@@ -1127,6 +1134,32 @@ describe('the mark of a building', () => {
   });
 });
 
+describe("a shambler's panel", () => {
+  it('reads its health and whether it walks to the settlement or turns back, and rings it where it stands', () => {
+    const sim = createSim(mapFrom(Array.from({ length: 128 }, () => '.'.repeat(128))), { villagers: 1, monsters: 0, animals: false });
+    const start = firstTickOf(6);
+    sim.tick = start + TICKS_PER_DAY - dawnTick(seasonAt(start)) - 1;
+    step(sim);
+    step(sim);
+    const shambler: Selection = { kind: 'shambler', row: 0 };
+    expect(readPanel(shambler, factsOf(sim))).toEqual({
+      kind: 'shambler',
+      title: 'Shambler',
+      note: 'A monster out of the wild. Daylight weakens it.',
+      rows: [
+        { label: 'Doing', value: 'Walking to the settlement' },
+        { label: 'Health', value: `${SHAMBLER_HEALTH} of ${SHAMBLER_HEALTH}` },
+      ],
+    });
+    expect(markPlace(shambler, factsOf(sim))).toMatchObject({ x: sim.monsters.x[0], y: sim.monsters.y[0] });
+    while (!isDawn(sim.tick)) step(sim);
+    for (let tick = 0; tick <= 3 * DAYLIGHT_TICKS; tick++) step(sim);
+    expect(readPanel(shambler, factsOf(sim)).rows.map(({ value }) => value)).toEqual(['Turning back', `${SHAMBLER_HEALTH - 3} of ${SHAMBLER_HEALTH}`]);
+    while (sim.monsters.state[0] !== MonsterState.Gone) step(sim);
+    expect(markPlace(shambler, factsOf(sim))).toBeNull();
+  });
+});
+
 describe('keepSelection', () => {
   it('keeps a site through its finish, and clears it when the site is cancelled or its slot holds a site elsewhere', () => {
     const { map, orders, slot, building } = siteFacts();
@@ -1143,6 +1176,14 @@ describe('keepSelection', () => {
     expect(keepSelection(moved, orders)).toBe(moved);
     orders.sites.state[slot] = SiteState.Built;
     expect(keepSelection(moved, orders)).toBe(moved);
+  });
+
+  it('keeps a shambler while it lives, and clears it once it is gone', () => {
+    const { orders } = siteFacts();
+    const shambler: Selection = { kind: 'shambler', row: 1 };
+    expect(keepSelection(shambler, orders, Uint8Array.of(MonsterState.Gone, MonsterState.TurningBack))).toBe(shambler);
+    expect(keepSelection(shambler, orders, Uint8Array.of(MonsterState.Gone, MonsterState.Gone))).toBeNull();
+    expect(keepSelection(shambler, orders)).toBeNull();
   });
 
   it('keeps a settler or the camp', () => {

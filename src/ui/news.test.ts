@@ -14,7 +14,10 @@ import { SETTLERS, type Sim, applyCommand, createSim, step } from '../sim/sim';
 import { CAMP_STORE } from '../sim/stores';
 import { at, mapFrom } from '../sim/testMaps';
 import { Cause, VillagerState } from '../sim/villagerState';
-import { LINE_MS, createNews, lineWords, listNames } from './news';
+import { ALARM, LINE_MS, SIDE_WORDS, createNews, lineWords, listNames } from './news';
+import { MonsterState, Side } from '../sim/monsters';
+import { firstTickOf, seasonAt } from '../sim/calendar';
+import { dawnTick } from '../sim/daylight';
 
 /** Runs a simulation, hearing a frame after every tick at 100 ms of wall time apiece, and keeps every line the news ever showed in its last words. */
 function listen(sim: Sim, ticks: number, each: () => void = () => {}) {
@@ -41,6 +44,22 @@ describe('the news of the harvest', () => {
     expect(sim.tally.ripened).toBeGreaterThan(ripe.length);
     expect(ripe).toEqual(['Day 6, 03:36. The first crop of the year is ripe.']);
     expect(lineWords('first ripe', 6 * TICKS_PER_DAY, ['Merek', 'Elsi'])).toBe('Day 7, 08:00. The first crop of the year is ripe.');
+  });
+});
+
+describe('the news of a shambler', () => {
+  it('says once a night that a shambler comes, and from which side', () => {
+    const sim = createSim(mapFrom(Array.from({ length: 128 }, () => '.'.repeat(128))), { villagers: 1, monsters: 0, campFood: 100, animals: false });
+    const start = firstTickOf(6);
+    sim.tick = start + TICKS_PER_DAY - dawnTick(seasonAt(start)) - 1;
+    const { said } = listen(sim, 2 * TICKS_PER_DAY);
+    const alarms = said.filter((line) => line.includes('shambler'));
+    expect(alarms).toHaveLength(2);
+    expect(alarms[0]).toMatch(/^Day 7, \d\d:\d\d\. A shambler comes from the (north|south|east|west|north east|north west|south east|south west)\.$/);
+    expect(alarms[1]).toMatch(/^Day 8, /);
+    expect(sim.monsters.state.subarray(0, sim.monsters.used)).not.toContain(MonsterState.Walking);
+    expect(lineWords(ALARM, 0, [], [], Side.SouthWest)).toBe('Day 1, 08:00. A shambler comes from the south west.');
+    expect(Object.values(SIDE_WORDS)).toHaveLength(8);
   });
 });
 
@@ -234,6 +253,8 @@ describe('the settlement news', () => {
       workplaces: new Int16Array(missedMeals.length).fill(-1),
       workshopStops: new Uint8Array(0),
       workshopWorked: new Uint8Array(0),
+      alarmAt: -1,
+      alarmSide: Side.East,
       ripeThisYear: 0,
       frostAt: 25_400,
       fieldTiles: 0,

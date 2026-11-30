@@ -7,7 +7,8 @@ import { at, mapFrom } from '../sim/testMaps';
 import { VillagerState } from '../sim/villagerState';
 import { CAMP_LAYOUT } from './camp';
 import { CameraRig } from './cameraRig';
-import { SETTLER_HEIGHT, pickSelection } from './pickSelection';
+import { SETTLER_HEIGHT, SHAMBLER_HEIGHT, pickSelection } from './pickSelection';
+import { MonsterState } from '../sim/monsters';
 
 const SIZE = 64;
 const WIDTH = 960;
@@ -49,7 +50,7 @@ function besideSettler(world: Setting, mapX: number, mapY: number, pixels: numbe
 
 const pick = (world: Setting, villagers: number[], click: { x: number; y: number }, states: number[] = Array(villagers.length / 2).fill(VillagerState.Walking)) =>
   pickSelection(
-    { map: world.map, orders: world.orders, camp: world.camp, villagers: Float32Array.from(villagers), states: Uint8Array.from(states) },
+    { map: world.map, orders: world.orders, camp: world.camp, villagers: Float32Array.from(villagers), states: Uint8Array.from(states), monsters: new Float32Array(0), monsterStates: new Uint8Array(0) },
     world.camera,
     click.x,
     click.y,
@@ -66,6 +67,25 @@ describe('pickSelection', () => {
       expect(pick(world, villagers, besideSettler(world, 32.5, 32.5, 17))).toBeNull();
       expect(pick(world, villagers, besideSettler(world, 32.5, 32.5, -60))).toBeNull();
     });
+  });
+
+  it.each([0, 1.6, 3.2, 4.8])('takes a shambler when its body is clicked, the nearer of a shambler and a settler, and no shambler that is gone, at yaw %d', (yaw) => {
+    const world = setting(yaw, NEAREST);
+    const scene = (states: number[]) => ({
+      map: world.map,
+      orders: world.orders,
+      camp: world.camp,
+      villagers: Float32Array.of(28.5, 32.5),
+      states: Uint8Array.of(VillagerState.Walking),
+      monsters: Float32Array.of(5.5, 5.5, 36.5, 32.5),
+      monsterStates: Uint8Array.from(states),
+    });
+    const shambler = screen(world, 36.5, GROUND + SHAMBLER_HEIGHT / 2, 32.5);
+    const settler = screen(world, 28.5, GROUND + SETTLER_HEIGHT / 2, 32.5);
+    const pickIn = (states: number[], click: { x: number; y: number }) => pickSelection(scene(states), world.camera, click.x, click.y, WIDTH, HEIGHT);
+    expect(pickIn([MonsterState.Gone, MonsterState.Walking], shambler)).toEqual({ kind: 'shambler', row: 1 });
+    expect(pickIn([MonsterState.Gone, MonsterState.Walking], settler)).toEqual({ kind: 'villager', id: 0 });
+    expect(pickIn([MonsterState.Gone, MonsterState.Gone], shambler)).toBeNull();
   });
 
   it.each([0, 1.6, 3.2, 4.8])('takes a settler standing in front of a house when its body is clicked, and the house over its roof, at yaw %d', (yaw) => {

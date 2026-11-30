@@ -18,6 +18,7 @@ import { Good } from '../sim/goods';
 import { NO_HOME } from '../sim/households';
 import { FETCHING_KILL, HUNTING } from '../sim/hunting';
 import { TileKind, type TileMap, tileAt } from '../sim/map';
+import { MonsterState, SHAMBLER_HEALTH } from '../sim/monsters';
 import { Sex, nameOf } from '../sim/names';
 import { Claim, type Orders, SiteState } from '../sim/orders';
 import type { Command } from '../sim/sim';
@@ -90,6 +91,9 @@ export interface Facts {
     | 'firesLastNight'
     | 'animals'
     | 'animalStates'
+    | 'monsters'
+    | 'monsterStates'
+    | 'monsterHealth'
     | 'workplaceBroughtIn'
     | 'workplaceLost'
     | 'workplaceBroughtInLastYear'
@@ -98,6 +102,7 @@ export interface Facts {
 }
 
 type VillagerSelection = Extract<Selection, { kind: 'villager' }>;
+type ShamblerSelection = Extract<Selection, { kind: 'shambler' }>;
 type BuildingSelection = Extract<Selection, { kind: 'building' }>;
 type CampSelection = Extract<Selection, { kind: 'camp' }>;
 
@@ -106,7 +111,7 @@ type CampSelection = Extract<Selection, { kind: 'camp' }>;
  * as a site and one for it finished, by its kind and its state in the sites
  * table, so a kind added to `BUILDINGS` needs both here.
  */
-type PanelSelections = { readonly villager: VillagerSelection; readonly camp: CampSelection } & {
+type PanelSelections = { readonly villager: VillagerSelection; readonly shambler: ShamblerSelection; readonly camp: CampSelection } & {
   readonly [N in BuildingName]: BuildingSelection;
 } & { readonly [N in BuildingName as `${N}Site`]: BuildingSelection };
 
@@ -314,6 +319,12 @@ export const DOING_WORDS = {
     died: ({ cause, age }: Pick<DoingParts, 'cause' | 'age'>) => `Died of ${cause} at ${age}`,
   },
 } as const satisfies Readonly<Record<string, DoingWords>>;
+
+/** What a shambler does, in words, by its `MonsterState`. 7.2 adds attacking. */
+export const SHAMBLER_WORDS: Readonly<Record<typeof MonsterState.Walking | typeof MonsterState.TurningBack, string>> = {
+  [MonsterState.Walking]: 'Walking to the settlement',
+  [MonsterState.TurningBack]: 'Turning back',
+};
 
 /** The fixed words of the panel rows outside `Doing`, by row. */
 export const ROW_WORDS = {
@@ -786,6 +797,14 @@ export const PANELS: Panels = {
       { label: 'Cold nights', read: (facts, { id }) => coldNights(facts, id) },
     ],
   },
+  shambler: {
+    title: 'Shambler',
+    note: 'A monster out of the wild. Daylight weakens it.',
+    rows: [
+      { label: 'Doing', read: ({ frame }, { row }) => SHAMBLER_WORDS[frame.monsterStates[row] as keyof typeof SHAMBLER_WORDS] },
+      { label: 'Health', read: ({ frame }, { row }) => `${frame.monsterHealth[row]} of ${SHAMBLER_HEALTH}` },
+    ],
+  },
   houseSite: sitePanel(Building.House),
   house: {
     title: 'House',
@@ -884,8 +903,12 @@ function show<K extends PanelKind>(panels: Panels, kind: K, selection: PanelSele
   };
 }
 
-/** The selection while what it names still stands, or null: a site cancelled or its slot taken by a site elsewhere clears it. */
-export function keepSelection(selection: Selection | null, orders: Orders): Selection | null {
+/**
+ * The selection while what it names still stands, or null: a site cancelled or its slot taken by a site elsewhere
+ * clears it, and so does a shambler gone from `monsterStates`.
+ */
+export function keepSelection(selection: Selection | null, orders: Orders, monsterStates: Uint8Array = new Uint8Array(0)): Selection | null {
+  if (selection?.kind === 'shambler') return (monsterStates[selection.row] ?? MonsterState.Gone) === MonsterState.Gone ? null : selection;
   if (selection?.kind !== 'building') return selection;
   const { state, x, y } = orders.sites;
   const standing = state[selection.slot] !== SiteState.Free;
@@ -897,6 +920,8 @@ export function readPanel(selection: Selection, facts: Facts, panels: Panels = P
   switch (selection.kind) {
     case 'villager':
       return show(panels, 'villager', selection, facts);
+    case 'shambler':
+      return show(panels, 'shambler', selection, facts);
     case 'building': {
       const { name } = kindOf(facts.orders.sites, selection.slot);
       return show(panels, facts.orders.sites.state[selection.slot] === SiteState.Built ? name : `${name}Site`, selection, facts);
@@ -909,12 +934,15 @@ export function readPanel(selection: Selection, facts: Facts, panels: Panels = P
 /** The ring around a building clears the corners of its footprint by this much, in tiles. */
 const MARK_CLEARANCE = 0.18;
 
-/** Where the mark of a standing selection goes on the map, or null while a selected settler is inside its house or once it died. */
+/** Where the mark of a standing selection goes on the map, or null while a selected settler is inside its house or once it died, or once a selected shambler is gone. */
 export function markPlace(selection: Selection, { map, orders, camp, frame }: Facts): MarkPlace | null {
   switch (selection.kind) {
     case 'villager':
       if (frame.states[selection.id] === VillagerState.Inside || frame.states[selection.id] === VillagerState.Dead) return null;
       return { x: frame.villagers[selection.id * 2]!, y: frame.villagers[selection.id * 2 + 1]!, radius: 0.55 };
+    case 'shambler':
+      if (frame.monsterStates[selection.row] === MonsterState.Gone) return null;
+      return { x: frame.monsters[selection.row * 2]!, y: frame.monsters[selection.row * 2 + 1]!, radius: 0.8 };
     case 'building': {
       const { sites } = orders;
       return { x: siteMidX(sites, selection.slot), y: siteMidY(sites, selection.slot), radius: kindOf(sites, selection.slot).side / Math.SQRT2 + MARK_CLEARANCE };
@@ -947,7 +975,7 @@ interface SelectionSetup {
 }
 
 /**
- * Lets the player select a settler, a building, or the camp with a click while
+ * Lets the player select a settler, a shambler, a building, or the camp with a click while
  * no order tool is active, rings it on the map, and says in a panel what it is
  * and what it is doing. A click on bare ground, the close button, or Escape
  * clears the selection.
@@ -979,7 +1007,7 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
   const facts = (): Facts | null => (frame ? { map, orders, fields, camp, frame } : null);
 
   const refresh = () => {
-    selection = keepSelection(selection, orders);
+    selection = keepSelection(selection, orders, frame?.monsterStates);
     const known = facts();
     if (!selection || !known) {
       panel.hidden = true;
@@ -1050,7 +1078,7 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
     if (event.button !== 0 || pressed?.pointer !== event.pointerId || !mainButtonPans() || !frame) return;
     const travel = pressed.travel + Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y);
     if (travel > CLICK_TRAVEL_PX) return;
-    const scene = { map, orders, camp, villagers: frame.villagers, states: frame.states };
+    const scene = { map, orders, camp, villagers: frame.villagers, states: frame.states, monsters: frame.monsters, monsterStates: frame.monsterStates };
     select(pickSelection(scene, camera, event.clientX, event.clientY, canvas.clientWidth, canvas.clientHeight));
   });
   canvas.addEventListener('pointercancel', () => {
