@@ -9677,7 +9677,7 @@ SCENARIOS.strays = async (session) => {
     fallen === null && at.fallen.state === 'Gone' && left === 0,
     `${text(fallen)}; ${left} monster-red pixels around (${fell.x}, ${fell.y}), where src/sim put it at its fall`,
   );
-  await session.finishClip(play.context, page, 'strays-night', { from: clipFrom, decimate: true, width: 640 });
+  await session.finishClip(play.context, page, 'strays-night', { from: clipFrom, decimate: true, width: 640, frames: 160 });
   errors.push(...play.errors);
 
   const close = await session.open(CLIP, { search: STRAYS_SEARCH, clock: 'paused' });
