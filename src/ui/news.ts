@@ -163,7 +163,7 @@ const SETTLEMENT_EVENTS: readonly SettlementEvent[] = [
 
 /** A line shows for this long, in milliseconds of wall time, so it can be read at 8×. */
 export const LINE_MS = 30_000;
-/** At most this many lines show. A later line waits until one of them has shown for `LINE_MS`. */
+/** At most this many lines show. A later line waits until one of them has shown for `LINE_MS`, except the alarm, which shows at once in place of the oldest. */
 export const MOST_LINES = 4;
 /** Events of a kind within this many ticks of a line's first join that line, as the settlers who reach the camp over a dusk. */
 const JOIN_TICKS = TICKS_PER_DAY / 24;
@@ -268,6 +268,16 @@ export function createNews(orders: Orders) {
       let changed = false;
       const add = (kind: string, ids: readonly number[]) => {
         const joined = lines.findLast((line) => line.kind === kind && tick - line.tick < JOIN_TICKS);
+        const urgent = !joined && kind === ALARM && lines.length >= MOST_LINES;
+        if (urgent) {
+          const showing = lines.filter((line) => line.shown);
+          if (showing.length >= MOST_LINES) lines.splice(lines.indexOf(showing[0]!), 1);
+          const line = { kind, tick, ids: [], text: '', changedAt: now, shown: true };
+          line.text = lineText(frame, line);
+          lines.splice(showing.length >= MOST_LINES ? MOST_LINES - 1 : showing.length, 0, line);
+          changed = true;
+          return;
+        }
         const line = joined ?? { kind, tick, ids: [], text: '', changedAt: now, shown: lines.length < MOST_LINES };
         line.ids.push(...ids);
         line.ids.sort((a, b) => a - b);
