@@ -258,7 +258,7 @@ The stage's full sweep that CLAUDE.md asks for is split into parts. Each part ru
 
 - Part 1, 1 h 42 min 09 s: `pairing`, `readiness`, `look`, `firewood-year`, `storing`, `growing-up`, `aging`, `clock`, `building`, `firewood`, `firewood-reason`, `terrain`.
 - Part 2, 1 h 42 min 05 s: `clothing`, `farm-counts`, `households`, `selecting`, `frost`, `harvest`, `clothing-reason`, `hunting`, `sowing`, `settlers`, `daylight`, `foraging`, `eating`.
-- Part 3, 1 h 41 min 17 s: `births`, `wearing`, `orders`, `cold`, `hunger`, `seasons`, `empty-house`, `hauling`, `camera`, `gathering`, `people`, `swarm`, `window`. Add `strays`, which took 9:35 and 9:51 alone on rj-firebat with 6 CPUs, to it.
+- Part 3, 1 h 41 min 17 s: `births`, `wearing`, `orders`, `cold`, `hunger`, `seasons`, `empty-house`, `hauling`, `camera`, `gathering`, `people`, `swarm`, `window`. Add `strays`, which took 9:35 and 9:51 alone on rj-firebat with 6 CPUs, and about 10 minutes on its housed page of pull request 7.2, and `attacks`, which took about 6 minutes there, to it.
 
 With two parts the sweep takes about 2.5 to 3 hours, as stage 6's did.
 
