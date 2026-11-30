@@ -63,11 +63,14 @@ export interface StrayNight {
   readonly strays: number;
 }
 
+/** A `strayNight` that brings no stray on any night. */
+const NO_STRAYS: StrayNight = { day: -1, strays: 0 };
+
 export interface Population {
   readonly villagers: number;
   /** Monsters that walk to the camp and come back in at the map's edge without end, the benchmark's load. Strays come out at night in every game. */
   readonly monsters: number;
-  /** In place of the strays that the seed draws for each night. Only the benchmark sets it. */
+  /** In place of the strays that the seed draws for each night. Only the benchmark and a verification page set it. */
   readonly strayNight?: StrayNight;
   /** Marks every tree and every rock tile on the map at the start, through the same orders a player gives. */
   readonly markAll?: boolean;
@@ -137,20 +140,22 @@ export function parseSettlers(text: string | null): StartingHousehold[] | null {
  * `off` for none, and the settlers for anything else. The `food` setting, a
  * whole number, sets the camp's starting food. Anything else leaves it at the
  * population's own. Parsed `settlers` replace the seed's starting settlers,
- * for the settlers only.
+ * for the settlers only. `strays` set to `off` brings no stray on any night.
  */
 export function populationFor(
   swarm: string | null,
   food: string | null = null,
   deer: string | null = null,
   settlers: readonly StartingHousehold[] | null = null,
+  strays: string | null = null,
 ): Population {
   const base = swarm === 'on' ? BENCHMARK_POPULATION : swarm === 'off' ? NOBODY : SETTLERS;
   const stated = base === SETTLERS && settlers !== null;
   const population = stated ? { ...base, villagers: settlers.reduce((sum, { members }) => sum + members.length, 0), settlers } : base;
   const campFood = food !== null && /^\d{1,5}$/.test(food) ? Number(food) : NaN;
   const fed = campFood <= 0xffff ? { ...population, campFood } : population;
-  return deer === 'off' ? { ...fed, animals: false } : fed;
+  const wild = deer === 'off' ? { ...fed, animals: false } : fed;
+  return strays === 'off' ? { ...wild, strayNight: NO_STRAYS } : wild;
 }
 
 /** Work completed since the simulation started. Nothing in the simulation reads it. The benchmark and the tests do. */

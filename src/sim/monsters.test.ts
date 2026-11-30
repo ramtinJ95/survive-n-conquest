@@ -18,7 +18,7 @@ import {
   straysOn,
   strayTiles,
 } from './monsters';
-import { type Population, type Sim, applyCommand, createSim, step } from './sim';
+import { type Population, type Sim, applyCommand, createSim, populationFor, step } from './sim';
 import { TileKind, walkable } from './map';
 import { mapFrom } from './testMaps';
 import { VILLAGER_STEP } from './villagers';
@@ -386,6 +386,15 @@ describe('the benchmark load', () => {
     expect(sim.monsters.state[5]).toBe(MonsterState.Walking);
     stepUntil(sim, () => sim.monsters.state[5] === MonsterState.Gone);
     expect(living(sim)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it('brings no stray on any night with the strays setting off', () => {
+    const sim = createSim(openMap(), populationFor(null, '100', 'off', null, 'off'));
+    sim.tick = duskOf(7) - 1;
+    for (let tick = 0; tick < 2; tick++) step(sim);
+    expect(straysOn(sim.seed, 7, seasonAt(sim.tick))).toBe(1);
+    expect(sim.monsters.used).toBe(0);
+    expect(populationFor(null, null, null, null, null).strayNight).toBeUndefined();
   });
 
   it('puts a night\'s strays out at the dusk its population names, and on no other night', () => {

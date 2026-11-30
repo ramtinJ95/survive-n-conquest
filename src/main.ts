@@ -33,9 +33,9 @@ document.body.append(renderer.domElement);
 const params = new URLSearchParams(window.location.search);
 const verifying = params.get('clock') === 'paused';
 const map = generateMap(parseSeed(params.get('seed')));
-// Settlers of stated ages are a verification setting, so a player's page ignores them.
+// Settlers of stated ages and a game without strays are verification settings, so a player's page ignores them.
 const settlers = verifying ? parseSettlers(params.get('settlers')) : null;
-const population = populationFor(params.get('swarm'), params.get('food'), params.get('deer'), settlers);
+const population = populationFor(params.get('swarm'), params.get('food'), params.get('deer'), settlers, verifying ? params.get('strays') : null);
 const look = await loadShapes();
 const { scene, rig, show, camp, changeTiles, orders, fields, marks, changeOrders, showFires } = createWorld(map, look.shapes);
 const swarm = createSwarm(map, look.shapes, camp);
