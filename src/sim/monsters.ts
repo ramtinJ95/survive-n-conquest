@@ -3,7 +3,7 @@ import { type Season, TICKS_PER_SECOND, dayIndexAt, seasonAt } from './calendar'
 import type { FlowField } from './flowField';
 import { BLOWS, NEVER_STRUCK, aim, listShambler, onTheHunt } from './combat';
 import { clearGrid, gridVillagers, villagerWithin } from './grid';
-import { type TileMap, canStep, stepAllowed, tileAt, walkable } from './map';
+import { type TileMap, clearWalk, stepAllowed, tileAt, walkable } from './map';
 import { hash, hashUnit } from './noise';
 import { SiteState } from './orders';
 import type { Sim } from './sim';
@@ -317,8 +317,9 @@ function enter(monsters: Monsters, row: number, tile: number): boolean {
 
 /**
  * One tick of an attacking shambler's chase: `SHAMBLER_STEP` straight toward
- * its target, until it stands within its blow's reach. A step the map refuses
- * is one step of its walk toward the camp instead.
+ * its target, until it stands within its blow's reach. While water, rock, or a
+ * building lies on the straight way, it takes a step of its walk toward the
+ * camp instead, where the sleepers it hunts lie, until the way is clear.
  */
 function chase(sim: Sim, row: number): void {
   const { map, monsters, villagers } = sim;
@@ -328,12 +329,12 @@ function chase(sim: Sim, row: number): void {
   const dy = villagers.y[target]! - y[row]!;
   const distance = Math.sqrt(dx * dx + dy * dy);
   if (distance <= BLOWS.shambler.reach) return;
-  const nx = Math.fround(x[row]! + (dx / distance) * SHAMBLER_STEP);
-  const ny = Math.fround(y[row]! + (dy / distance) * SHAMBLER_STEP);
-  if (!canStep(map, x[row]!, y[row]!, nx, ny)) {
+  if (!clearWalk(map, x[row]!, y[row]!, villagers.x[target]!, villagers.y[target]!)) {
     shamble(sim, row);
     return;
   }
+  const nx = Math.fround(x[row]! + (dx / distance) * SHAMBLER_STEP);
+  const ny = Math.fround(y[row]! + (dy / distance) * SHAMBLER_STEP);
   const tile = tileAt(map, nx, ny);
   if (tile !== monsters.trail[row * TRAIL + monsters.trailLength[row]! - 1] && !enter(monsters, row, tile)) return;
   x[row] = nx;
@@ -354,7 +355,6 @@ function turnBack(sim: Sim, row: number): void {
 /** Takes a shambler off the map. Its row is free for the next stray. */
 export function removeMonster(monsters: Monsters, row: number): void {
   monsters.state[row] = MonsterState.Gone;
-  monsters.target[row] = -1;
   monsters.trailLength[row] = 0;
 }
 
