@@ -1,11 +1,11 @@
 import { kindOf, siteX0, siteY0 } from './buildings';
 import { type Season, TICKS_PER_SECOND, dayIndexAt, seasonAt } from './calendar';
 import type { FlowField } from './flowField';
+import { gridVillagers, villagerWithin } from './grid';
 import { type TileMap, stepAllowed, tileAt, walkable } from './map';
 import { hash, hashUnit } from './noise';
 import { SiteState } from './orders';
 import type { Sim } from './sim';
-import { VillagerState } from './villagerState';
 
 /**
  * What a monster is doing. A row that is `Gone` holds no monster, and the next
@@ -142,16 +142,10 @@ export function straysOn(seed: number, day: number, season: Season): number {
   return hashUnit(seed ^ NIGHT_SALT, day, 1) < odds.two ? 2 : 1;
 }
 
-/** Whether a living settler or a site or building stands within `reach` tiles of a point, building tiles measured at their centers. */
+/** Whether a living settler, by `sim.villagerGrid`, or a site or building stands within `reach` tiles of a point, building tiles measured at their centers. */
 export function nearSettlement(sim: Sim, x: number, y: number, reach: number): boolean {
-  const { villagers } = sim;
+  if (villagerWithin(sim, x, y, reach)) return true;
   const most = reach * reach;
-  for (let id = 0; id < villagers.count; id++) {
-    if (villagers.state[id] === VillagerState.Dead) continue;
-    const dx = villagers.x[id]! - x;
-    const dy = villagers.y[id]! - y;
-    if (dx * dx + dy * dy <= most) return true;
-  }
   const { sites } = sim.orders;
   for (let slot = 0; slot < sites.used; slot++) {
     if (sites.state[slot] === SiteState.Free) continue;
@@ -170,10 +164,12 @@ export function nearSettlement(sim: Sim, x: number, y: number, reach: number): b
  * walkable tiles with a walk to the camp, `STRAY_RING` tiles from it in a
  * straight line, and, when `clear`, with no settler or building within
  * `CLEAR_OF`. With none, the ring's far edge moves out by `RING_WIDENS` until it
- * passes the map's farthest corner.
+ * passes the map's farthest corner. It lists the villagers in the grid first,
+ * so it answers for where they stand when it is called outside a tick.
  */
 export function strayTiles(sim: Sim, clear: boolean): number {
   const { map, flow, monsters } = sim;
+  gridVillagers(sim);
   const { size } = map;
   const campX = (flow.goal % size) + 0.5;
   const campY = Math.floor(flow.goal / size) + 0.5;
