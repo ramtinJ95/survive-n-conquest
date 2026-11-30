@@ -38,7 +38,7 @@ const settlers = verifying ? parseSettlers(params.get('settlers')) : null;
 const population = populationFor(params.get('swarm'), params.get('food'), params.get('deer'), settlers);
 const look = await loadShapes();
 const { scene, rig, show, camp, changeTiles, orders, fields, marks, changeOrders, showFires } = createWorld(map, look.shapes);
-const swarm = createSwarm(map, population, look.shapes, camp);
+const swarm = createSwarm(map, look.shapes, camp);
 scene.add(...swarm.meshes);
 const herds = createHerds(map);
 scene.add(...herds.meshes);

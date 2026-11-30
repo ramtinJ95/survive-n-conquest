@@ -2,6 +2,7 @@ import { InstancedMesh, Matrix4, type MeshLambertMaterial, Vector3 } from 'three
 import { describe, expect, it } from 'vitest';
 import { Good } from '../sim/goods';
 import { heightAt } from '../sim/map';
+import { MAX_MONSTERS, MonsterState } from '../sim/monsters';
 import { generateMap } from '../sim/mapgen';
 import { VillagerState } from '../sim/villagerState';
 import { primitiveShapes } from './shapes';
@@ -12,8 +13,8 @@ const map = generateMap(7, SIZE);
 const CAMP = 32 * SIZE + 32;
 const half = SIZE / 2;
 
-const swarm = (villagers: number, monsters: number) => {
-  const { meshes, show } = createSwarm(map, { villagers, monsters }, primitiveShapes(), CAMP);
+const swarm = () => {
+  const { meshes, show } = createSwarm(map, primitiveShapes(), CAMP);
   const named = (name: string) => meshes.find((mesh) => mesh.name === name)!;
   return { meshes, show, named };
 };
@@ -22,6 +23,7 @@ const frame = (tick: number, villagers: number[], rest: Partial<UnitFrame> = {})
   tick,
   villagers: Float32Array.from(villagers),
   monsters: new Float32Array(0),
+  monsterStates: new Uint8Array(0),
   carried: new Uint8Array(villagers.length / 2),
   states: new Uint8Array(villagers.length / 2),
   worn: new Uint8Array(villagers.length / 2),
@@ -45,7 +47,7 @@ const DOWN = new Vector3(0, -1, 0);
 
 describe('createSwarm', () => {
   it('draws each group as one instanced mesh that shows nothing before the first frame', () => {
-    expect(swarm(3, 2).meshes.map((mesh) => [mesh.name, mesh.constructor, mesh.count])).toEqual([
+    expect(swarm().meshes.map((mesh) => [mesh.name, mesh.constructor, mesh.count])).toEqual([
       ['villagers', InstancedMesh, 0],
       ['villager hoods', InstancedMesh, 0],
       ['villager arms', InstancedMesh, 0],
@@ -60,15 +62,15 @@ describe('createSwarm', () => {
   });
 
   it('lets the light of the world fall on the units, with no glow of their own', () => {
-    for (const mesh of swarm(1, 1).meshes) {
+    for (const mesh of swarm().meshes) {
       expect([mesh.castShadow, mesh.receiveShadow], mesh.name).toEqual([true, true]);
       expect((mesh.material as MeshLambertMaterial).emissive?.getHex(), mesh.name).toBe(0);
     }
   });
 
   it('stands every unit on the ground at its map position', () => {
-    const { named, show } = swarm(2, 1);
-    show(frame(0, [10.5, 20.25, 40, 3.75], { monsters: Float32Array.of(32, 32) }));
+    const { named, show } = swarm();
+    show(frame(0, [10.5, 20.25, 40, 3.75], { monsters: Float32Array.of(32, 32), monsterStates: Uint8Array.of(MonsterState.Walking) }));
     expect(named('villagers').count).toBe(2);
     expect([named('villager arms').count, named('villager legs').count]).toEqual([4, 4]);
     expect(named('monsters').count).toBe(1);
@@ -84,8 +86,16 @@ describe('createSwarm', () => {
     }
   });
 
+  it('draws up to the whole monster table in every game, and no row that is gone', () => {
+    const { named, show } = swarm();
+    expect(named('monsters').instanceMatrix.count).toBe(MAX_MONSTERS);
+    show(frame(0, [], { monsters: Float32Array.of(5.5, 5.5, 32, 32, 40.5, 8.5), monsterStates: Uint8Array.of(MonsterState.Gone, MonsterState.TurningBack, MonsterState.Gone) }));
+    expect(named('monsters').count).toBe(1);
+    expect(placed(named('monsters'), 0).x).toBeCloseTo(32 - half, 5);
+  });
+
   it('stands a monster on its base and a villager on its two feet, its head a meter up', () => {
-    const { named, show } = swarm(1, 1);
+    const { named, show } = swarm();
     show(frame(0, [10.5, 20.25]));
     const ground = heightAt(map, 10.5, 20.25);
     const ends = (name: string) => {
@@ -105,9 +115,9 @@ describe('createSwarm', () => {
   });
 
   it('draws a child at 0.6 of the size of the same villager as an adult, its feet on the ground', () => {
-    const adult = swarm(1, 0);
+    const adult = swarm();
     adult.show(frame(0, [10.5, 20.25]));
-    const child = swarm(1, 0);
+    const child = swarm();
     child.show(frame(0, [10.5, 20.25], { children: Uint8Array.of(1) }));
     expect(sizeOf(child.named('villagers'), 0) / sizeOf(adult.named('villagers'), 0)).toBeCloseTo(0.6, 5);
     const ground = heightAt(map, 10.5, 20.25);
@@ -117,7 +127,7 @@ describe('createSwarm', () => {
   });
 
   it('holds a carried log or stone above the head of the villager that carries it, on raised arms, and nothing over one that carries none', () => {
-    const { named, show } = swarm(3, 0);
+    const { named, show } = swarm();
     const positions = [10.5, 20.5, 30.5, 30.5, 40.5, 12.5];
     show(frame(0, positions, { carried: Uint8Array.of(Good.Stone, Good.None, Good.Log) }));
     expect([named('carried logs').count, named('carried stone').count]).toEqual([1, 1]);
@@ -140,7 +150,7 @@ describe('createSwarm', () => {
   });
 
   it('draws a hood and a mantle on each villager that wears clothing, posed as its body, above the lower half of the tunic, and none on one that wears nothing', () => {
-    const { named, show } = swarm(3, 0);
+    const { named, show } = swarm();
     const states = Uint8Array.of(VillagerState.Working, VillagerState.Idle, VillagerState.Idle);
     show(frame(3, [10.5, 20.5, 30.5, 30.5, 40.5, 12.5], { states, worn: Uint8Array.of(Good.Clothing, Good.None, Good.Clothing) }));
     expect(named('villager hoods').count).toBe(2);
@@ -156,7 +166,7 @@ describe('createSwarm', () => {
   });
 
   it('turns a villager the way it walks, and keeps it turned that way once it stands', () => {
-    const { named, show } = swarm(1, 0);
+    const { named, show } = swarm();
     const ahead = new Vector3(0, 0, 1);
     show(frame(0, [20, 20]));
     show(frame(1, [20.15, 20]));
@@ -168,7 +178,7 @@ describe('createSwarm', () => {
   });
 
   it('swings the arms of a villager that works, and holds still the arms of one that stands', () => {
-    const { named, show } = swarm(2, 0);
+    const { named, show } = swarm();
     const states = Uint8Array.of(VillagerState.Working, VillagerState.Waiting);
     const hands = [0, 1, 2, 3, 4, 5, 6, 7].map((tick) => {
       show(frame(tick, [20, 20, 25, 25], { states }));
@@ -183,7 +193,7 @@ describe('createSwarm', () => {
   });
 
   it('swings the arms of a walker against each other and against its legs, and stands a villager that stops on straight legs', () => {
-    const { named, show } = swarm(1, 0);
+    const { named, show } = swarm();
     const ahead = new Vector3(0, 0, 1);
     const forward = (name: string) => limbs(0).map((limb) => reach(named(name), limb, DOWN).dot(ahead));
     show(frame(0, [20, 20]));
@@ -205,7 +215,7 @@ describe('createSwarm', () => {
   });
 
   it('holds a walker in its stride for a frame that repeats the last tick, so a paused game holds still', () => {
-    const { named, show } = swarm(1, 0);
+    const { named, show } = swarm();
     show(frame(4, [20, 20]));
     show(frame(5, [20, 20.5]));
     const body = matrixOf(named('villagers'), 0);
@@ -216,7 +226,7 @@ describe('createSwarm', () => {
   });
 
   it('takes the load off a villager that a command made drop it while the game is paused', () => {
-    const { named, show } = swarm(1, 0);
+    const { named, show } = swarm();
     show(frame(4, [20, 20]));
     show(frame(5, [20, 20.5], { carried: Uint8Array.of(Good.Log) }));
     expect(named('carried logs').count).toBe(1);
@@ -226,7 +236,7 @@ describe('createSwarm', () => {
   });
 
   it('draws no villager that is inside its house or dead, and leaves no gap among the others', () => {
-    const { named, show } = swarm(3, 0);
+    const { named, show } = swarm();
     const positions = [10.5, 20.5, 30.5, 30.5, 40.5, 12.5];
     const inside = Uint8Array.of(VillagerState.Inside, VillagerState.Idle, VillagerState.Dead);
     show(frame(0, positions, { states: inside, carried: Uint8Array.of(Good.None, Good.Log, Good.Food) }));
@@ -248,7 +258,7 @@ describe('createSwarm', () => {
   });
 
   it('faces a villager at its spot for the night toward the camp', () => {
-    const { named, show } = swarm(1, 0);
+    const { named, show } = swarm();
     const states = Uint8Array.of(VillagerState.Settling);
     const ahead = new Vector3(0, 0, 1);
     show(frame(0, [31, 31.5]));
