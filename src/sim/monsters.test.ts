@@ -14,10 +14,12 @@ import {
   STRAY_RING,
   Side,
   comeOut,
+  settleTrail,
   straysOn,
   strayTiles,
 } from './monsters';
 import { type Population, type Sim, applyCommand, createSim, step } from './sim';
+import { TileKind, walkable } from './map';
 import { mapFrom } from './testMaps';
 
 const SIZE = 128;
@@ -215,6 +217,54 @@ describe('a stray', () => {
     }
     expect(Math.hypot(sim.monsters.x[0]! - homeX, sim.monsters.y[0]! - homeY)).toBeLessThan(before - 15);
     for (let at = 1; at < path.length; at++) expect(sim.flow.next[path[at]!]).toBe(path[at - 1]);
+  });
+
+  /** A stray put out at the dusk of day 7 on the open map, its settler away in a corner, with the clock at the next dawn. */
+  function walkedToDawn() {
+    const sim = atDusk();
+    sim.villagers.x[0] = 4.5;
+    sim.villagers.y[0] = 4.5;
+    comeOut(sim, 6, 1);
+    stepUntil(sim, () => isDawn(sim.tick));
+    return sim;
+  }
+  const trailOf = (sim: Sim) => Array.from(sim.monsters.trail.subarray(0, sim.monsters.trailLength[0]));
+  const centerOf = (tile: number) => [(tile % SIZE) + 0.5, Math.floor(tile / SIZE) + 0.5] as const;
+
+  it('turned back between two centers, walks first to the last center it reached', () => {
+    const sim = walkedToDawn();
+    const last = trailOf(sim).at(-1)!;
+    const [lx, ly] = centerOf(last);
+    if (sim.monsters.x[0] === lx && sim.monsters.y[0] === ly) {
+      sim.monsters.x[0] = lx + 0.3;
+      sim.monsters.y[0] = ly;
+    }
+    const before = Math.hypot(sim.monsters.x[0]! - lx, sim.monsters.y[0]! - ly);
+    step(sim);
+    expect(sim.monsters.state[0]).toBe(MonsterState.TurningBack);
+    expect(Math.hypot(sim.monsters.x[0]! - lx, sim.monsters.y[0]! - ly)).toBeCloseTo(before - SHAMBLER_STEP, 4);
+  });
+
+  it('stands rather than walk back through a building finished on its way, and walks on after one moved it onto its trail', () => {
+    const blocked = walkedToDawn();
+    step(blocked);
+    const ahead = trailOf(blocked).at(-3)!;
+    blocked.map.kinds[ahead] = TileKind.Built;
+    for (let tick = 0; tick < 200; tick++) {
+      step(blocked);
+      expect(walkable(blocked.map, Math.floor(blocked.monsters.y[0]!) * SIZE + Math.floor(blocked.monsters.x[0]!))).toBe(true);
+    }
+
+    const moved = walkedToDawn();
+    step(moved);
+    const trail = trailOf(moved);
+    const [px, py] = centerOf(trail.at(-2)!);
+    moved.monsters.x[0] = px;
+    moved.monsters.y[0] = py;
+    settleTrail(moved, 0);
+    const length = moved.monsters.trailLength[0]!;
+    for (let tick = 0; tick < 100; tick++) step(moved);
+    expect(moved.monsters.trailLength[0]!).toBeLessThan(length - 2);
   });
 
   it('loses 1 health every 30 ticks from the dawn and is gone 450 ticks after it', () => {

@@ -1,7 +1,7 @@
 import { kindOf, siteX0, siteY0 } from './buildings';
 import { type Season, TICKS_PER_SECOND, dayIndexAt, seasonAt } from './calendar';
 import type { FlowField } from './flowField';
-import { type TileMap, tileAt, walkable } from './map';
+import { type TileMap, stepAllowed, tileAt, walkable } from './map';
 import { hash, hashUnit } from './noise';
 import { SiteState } from './orders';
 import type { Sim } from './sim';
@@ -240,12 +240,13 @@ export function campSide(sim: Sim, x: number, y: number): Side {
 }
 
 /**
- * One tick of a shambler's walk from tile center to tile center: walking, on
- * along the camp's flow field, and turning back, along its trail to the tile it
- * came out on. What is left of a step after a center carries on toward the next,
- * so it covers `SHAMBLER_STEP` a tick. It stands on the last tile of its walk
- * before the camp's, beside the fire, at the tile it came out on, and where its
- * next tile lost its walk.
+ * One tick of a shambler's walk from tile center to tile center. Walking, the
+ * trail ends on the last center it reached, and it goes on along the camp's flow
+ * field. Turning back, the trail ends on the next center it walks back to, and it
+ * takes each off as it reaches it, to the tile it came out on. What is left of a
+ * step after a center carries on toward the next, so it covers `SHAMBLER_STEP` a
+ * tick. It stands on the last tile of its walk before the camp's, beside the
+ * fire, at the tile it came out on, and where a building now stands in its way.
  */
 function shamble(sim: Sim, row: number): void {
   const { map, flow, monsters } = sim;
@@ -257,8 +258,11 @@ function shamble(sim: Sim, row: number): void {
   while (left > 0) {
     const length = trailLength[row]!;
     const at = trail[base + length - 1]!;
-    const to = back ? (length > 1 ? trail[base + length - 2]! : at) : flow.next[at]!;
-    if (to < 0 || (!back && to === flow.goal)) return;
+    const to = back ? at : flow.next[at]!;
+    if (back) {
+      const here = tileAt(map, x[row]!, y[row]!);
+      if (here !== to && !stepAllowed(map, here, to)) return;
+    } else if (to < 0 || to === flow.goal) return;
     const toX = (to % size) + 0.5;
     const toY = Math.floor(to / size) + 0.5;
     const dx = toX - x[row]!;
@@ -272,13 +276,29 @@ function shamble(sim: Sim, row: number): void {
     x[row] = toX;
     y[row] = toY;
     left -= distance;
-    if (to === at) return;
-    if (back) trailLength[row] = length - 1;
-    else if (length < TRAIL) {
+    if (back) {
+      if (length === 1) return;
+      trailLength[row] = length - 1;
+    } else if (length < TRAIL) {
       trail[base + length] = to;
       trailLength[row] = length + 1;
     } else return;
   }
+}
+
+/**
+ * Turns a walking shambler back. A shambler on the last center it reached takes it
+ * off its trail, so it walks to the one before. One between two centers walks back
+ * to the last it reached first.
+ */
+function turnBack(sim: Sim, row: number): void {
+  const { monsters } = sim;
+  const { size } = sim.map;
+  monsters.state[row] = MonsterState.TurningBack;
+  const length = monsters.trailLength[row]!;
+  const at = monsters.trail[row * TRAIL + length - 1]!;
+  const centered = monsters.x[row] === (at % size) + 0.5 && monsters.y[row] === Math.floor(at / size) + 0.5;
+  if (centered && length > 1) monsters.trailLength[row] = length - 1;
 }
 
 /** Takes a shambler off the map. Its row is free for the next stray. */
@@ -306,7 +326,7 @@ export function moveMonsters(sim: Sim, night: boolean, dusk: boolean, dawn: bool
   }
   if (dawn) {
     monsters.dawnAt = sim.tick;
-    for (let row = 0; row < monsters.used; row++) if (state[row] === MonsterState.Walking) state[row] = MonsterState.TurningBack;
+    for (let row = 0; row < monsters.used; row++) if (state[row] === MonsterState.Walking) turnBack(sim, row);
   }
   const sunlit = sim.tick - monsters.dawnAt;
   const burns = !night && monsters.dawnAt >= 0 && sunlit > 0 && sunlit % DAYLIGHT_TICKS === 0;
@@ -356,7 +376,7 @@ export function moveMonsters(sim: Sim, night: boolean, dusk: boolean, dawn: bool
   }
 }
 
-/** After a finished building moved a shambler off its tiles, its trail ends on the tile it stands on now. */
+/** After a finished building moved a shambler off its tiles, its trail ends on the tile it stands on now, so it walks on from there. */
 export function settleTrail(sim: Sim, row: number): void {
   const { monsters } = sim;
   const length = monsters.trailLength[row]!;
