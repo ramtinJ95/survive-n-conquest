@@ -674,10 +674,11 @@ function createSession(browser, instance, dir, evidence, gpu = false) {
 
     /**
      * Runs the clock to the first tick of a game minute and pauses it there, by the worker's `pauseAt`. `speed` is the
-     * key of the speed it runs at, 8x unless a clip wants the motion slower. A settlement that dies out on the way stops
-     * the clock itself, and `reach` returns there.
+     * key of the speed it runs at, 8x unless a clip wants the motion slower, and it presses the key again when the alarm
+     * of a shambler drops the clock to 1x on the way, unless `speedAgain` is false. A settlement that dies out on the way stops the clock itself, and
+     * `reach` returns there.
      */
-    async reach(page, target, { speed = '4' } = {}) {
+    async reach(page, target, { speed = '4', speedAgain = true } = {}) {
       const wanted = clockMinutes(target);
       const paused = page.getByRole('button', { name: 'Pause', exact: true, pressed: true });
       const diedOut = page.getByRole('alertdialog', { name: 'The settlement has died out' });
@@ -690,8 +691,11 @@ function createSession(browser, instance, dir, evidence, gpu = false) {
       if (!worker) fail('the page runs no simulation worker');
       await worker.evaluate((tick) => self.dispatchEvent(new MessageEvent('message', { data: { kind: 'pauseAt', tick } })), tickAt(wanted));
       await page.keyboard.press(speed);
+      // The alarm of a shambler drops a running clock to 1x. A player who has read it speeds the clock up again.
+      const dropped = page.getByRole('button', { name: 'Speed 1×', exact: true, pressed: true });
       while ((await this.gameMinutes(page)) !== wanted || !(await paused.isVisible())) {
         if (await diedOut.isVisible()) return;
+        if (speedAgain && speed !== '1' && !(await paused.isVisible()) && (await dropped.isVisible())) await page.keyboard.press(speed);
         if (Date.now() > deadline) fail(`the clock did not stop at ${clockText(wanted)} in time; it reads ${clockText(await this.gameMinutes(page))}`);
         await page.waitForTimeout(20);
       }
@@ -9536,6 +9540,166 @@ const peopleReading = ({ children, workers, older, born, died }) => ({
 });
 const peopleRows = (read) => Object.fromEntries(Object.keys(PEOPLE_OPENING).map((label) => [label, read?.rows[label]]));
 const sameReading = (read, reading) => read?.title === 'Camp' && JSON.stringify(peopleRows(read)) === JSON.stringify(reading);
+
+/**
+ * The `strays` scenario plays seed 7 with no orders and `STRAYS_FOOD` at the camp, so the settlers live through the
+ * night of day 7, the first of seed 7 that brings a stray. `scripts/strays.ts` plays the same game in `src/sim` and
+ * gives the stray's tile, its alarm, its turn, its fall, and at each stop its state, health, and place.
+ */
+const STRAYS_FOOD = 1000;
+const STRAYS_SEARCH = `?seed=7&food=${STRAYS_FOOD}`;
+const STRAYS_SIM = join(ROOT, '.claude/skills/verify-survive-n-conquest/scripts/strays.ts');
+/** The opening view, which holds the camp and the stray's whole walk from the south, and the camp close up below the readiness panel, reached by the wheel and a main-button drag. */
+const STRAYS_VIEW = { wheel: 0, turn: { x: 0, y: 0 }, pan: { x: 0, y: 0 } };
+const STRAYS_CLOSE = { wheel: -1150, turn: { x: 0, y: 0 }, pan: { x: 0, y: 60 } };
+const STRAY_STOPS = {
+  dusk: { day: 7, time: '19:00' },
+  out: { day: 7, time: '19:13' },
+  walking: { day: 7, time: '21:00' },
+  alarm: { day: 7, time: '22:04' },
+  camp: { day: 8, time: '01:30' },
+  turned: { day: 8, time: '04:49' },
+  weakened: { day: 8, time: '07:00' },
+  fallen: { day: 8, time: '08:25' },
+};
+/** Half the side of the box around a shambler's middle that its pixels are counted in, in pixels of the opening view. */
+const STRAY_HALF = 10;
+/** The shambler's middle, 0.75 m over its tile, the height a click aims at. */
+const STRAY_MIDDLE = 0.75;
+
+SCENARIOS.strays = async (session) => {
+  const errors = [];
+  const { reads, text, click } = selectionDriver(session);
+  const stops = Object.values(STRAY_STOPS);
+  const run = spawnSync('bun', [STRAYS_SIM, String(STRAYS_FOOD), JSON.stringify(stops)], { cwd: ROOT, encoding: 'utf8' });
+  if (run.status !== 0) fail(`strays.ts failed: ${run.stderr}`);
+  const { stray, stops: sim } = JSON.parse(run.stdout);
+  const at = Object.fromEntries(Object.keys(STRAY_STOPS).map((name, index) => [name, sim[index]]));
+  session.check(
+    'src/sim puts the first stray of seed 7 out at the dusk of day 7, sounds the alarm, turns it at dawn, and fells it in daylight',
+    stray?.out.minute === 'day 7 19:12' && Boolean(stray.alarm) && stray.turned?.minute === 'day 8 04:48' && stray.fell?.tick === stray.turned.tick + 450,
+    JSON.stringify(stray),
+  );
+  const tileOf = (stop) => [Math.floor(stop.x), Math.floor(stop.y), STRAY_MIDDLE];
+  const [home] = aimSeven(STRAYS_VIEW, [[...stray.tile, STRAY_MIDDLE]]);
+  const aimed = Object.fromEntries(Object.entries(at).filter(([, stop]) => stop.x !== null).map(([name, stop]) => [name, aimSeven(STRAYS_VIEW, [tileOf(stop)])[0]]));
+  const fell = aimSeven(STRAYS_VIEW, [[Math.floor(stray.fell.x), Math.floor(stray.fell.y), STRAY_MIDDLE]])[0];
+  const box = ({ x, y }) => ({ x: x - STRAY_HALF, y: y - STRAY_HALF, width: 2 * STRAY_HALF, height: 2 * STRAY_HALF });
+  const reddish = UNIT_COLORS.monsters;
+  const shamblerRead = (stop) => ({ title: 'Shambler', doing: stop.state === 'TurningBack' ? 'Turning back' : 'Walking to the settlement', health: `${stop.health} of 15` });
+  const matches = (read, stop) => {
+    const wanted = shamblerRead(stop);
+    return read?.title === wanted.title && read.rows.Doing === wanted.doing && read.rows.Health === wanted.health;
+  };
+  const newsLines = async (page) => ((await page.getByRole('log', { name: 'Settlement news' }).count()) > 0 ? page.getByRole('log', { name: 'Settlement news' }).locator('p').allTextContents() : []);
+  const pressedSpeed = async (page) => {
+    for (const name of ['Speed 1×', 'Speed 2×', 'Speed 4×', 'Speed 8×']) if (await page.getByRole('button', { name, exact: true, pressed: true }).isVisible()) return name;
+    return 'none';
+  };
+
+  const play = await session.open(CLIP, { record: true, search: STRAYS_SEARCH, clock: 'paused' });
+  const { page } = play;
+  await session.reach(page, STRAY_STOPS.dusk);
+  await session.still(page);
+  const clipFrom = play.since();
+  await session.screenshot(page, 'strays-1-dusk');
+  const before = await click(page, home);
+  session.check('before dusk a click on the tile the stray comes out on selects nothing', before === null, text(before));
+
+  await session.reach(page, STRAY_STOPS.out);
+  await session.still(page);
+  const out = await click(page, aimed.out);
+  await session.screenshot(page, 'strays-2-out');
+  session.check('at the dusk of day 7 a shambler stands on that tile, and its panel reads its health and that it walks to the settlement', matches(out, at.out), text(out));
+
+  await session.reach(page, STRAY_STOPS.walking);
+  await session.still(page);
+  const walking = await reads(page);
+  await session.screenshot(page, 'strays-3-walking');
+  const walked = Math.hypot(at.walking.x - at.out.x, at.walking.y - at.out.y);
+  session.check(
+    'the selected shambler walks toward the camp at 0.5 tiles a second, and the panel follows it',
+    matches(walking, at.walking) && walked > 0 && walked <= ((at.walking.tick - at.out.tick) * 0.5) / 10 + 0.01,
+    `${text(walking)}; src/sim moved it ${walked.toFixed(2)} tiles in ${at.walking.tick - at.out.tick} ticks`,
+  );
+
+  const alarmLine = `Day 7, ${stray.alarm.minute.slice(-5)}. A shambler comes from the ${stray.alarm.side}.`;
+  const quiet = await newsLines(page);
+  session.check('no alarm sounds before the shambler comes within 20 tiles of a settler', !quiet.some((line) => line.includes('shambler')), quiet.join(' | ') || 'no lines');
+  await session.reach(page, STRAY_STOPS.alarm, { speedAgain: false });
+  await session.still(page);
+  const lines = await newsLines(page);
+  await session.screenshot(page, 'strays-4-alarm');
+  session.check('the news says that a shambler comes and from which side', lines.includes(alarmLine), `${lines.join(' | ')}; wanted ${alarmLine}`);
+  session.check('the alarm drops the clock from 8× to 1×', (await pressedSpeed(page)) === 'Speed 1×', `pressed: ${await pressedSpeed(page)}`);
+
+  await session.reach(page, STRAY_STOPS.camp);
+  await session.still(page);
+  await session.screenshot(page, 'strays-5-at-the-camp');
+  const night = await newsLines(page);
+  session.check(
+    'the clock stays at the speed the player sets after the alarm, and the alarm sounds once that night',
+    (await pressedSpeed(page)) === 'Speed 8×' && night.filter((line) => line.includes('shambler')).length === 1,
+    `pressed: ${await pressedSpeed(page)}; ${night.join(' | ')}`,
+  );
+  session.check(
+    'the shambler reaches the camp and stands beside its fire at night, still walking to the settlement in its panel',
+    matches(await reads(page), at.camp) && at.camp.besideCamp,
+    `${text(await reads(page))}; src/sim puts it at (${at.camp.x}, ${at.camp.y}), on a tile whose next step is the camp's: ${at.camp.besideCamp}`,
+  );
+
+  await session.reach(page, STRAY_STOPS.turned);
+  await session.still(page);
+  const turned = await reads(page);
+  await session.screenshot(page, 'strays-6-turned');
+  session.check('at dawn the shambler turns back, its health still full', matches(turned, at.turned) && at.turned.state === 'TurningBack' && at.turned.health === 15, text(turned));
+
+  await session.reach(page, STRAY_STOPS.weakened);
+  await session.still(page);
+  const weakened = await reads(page);
+  const dayShot = await session.screenshot(page, 'strays-7-weakened');
+  const homeX = stray.tile[0] + 0.5;
+  const homeY = stray.tile[1] + 0.5;
+  session.check(
+    'in daylight it loses health on its way back toward the tile it came out on',
+    matches(weakened, at.weakened) && at.weakened.health < 15 && Math.hypot(at.weakened.x - homeX, at.weakened.y - homeY) < Math.hypot(at.turned.x - homeX, at.turned.y - homeY),
+    `${text(weakened)}; ${Math.hypot(at.turned.x - homeX, at.turned.y - homeY).toFixed(1)} tiles from its tile at dawn, ${Math.hypot(at.weakened.x - homeX, at.weakened.y - homeY).toFixed(1)} now`,
+  );
+  const red = pixelsIn(dayShot, CLIP.width, box(aimed.weakened), reddish).count;
+  session.check('by day the shambler shows in its deep red where src/sim puts it', red >= 10, `${red} monster-red pixels in the ${2 * STRAY_HALF} px box around (${aimed.weakened.x}, ${aimed.weakened.y})`);
+
+  await session.reach(page, STRAY_STOPS.fallen);
+  await session.still(page);
+  const fallen = await reads(page);
+  const fallenShot = await session.screenshot(page, 'strays-8-fallen');
+  const left = pixelsIn(fallenShot, CLIP.width, box(fell), reddish).count;
+  session.check(
+    'it falls 450 ticks after the dawn: its panel closes and no shambler is drawn where it fell',
+    fallen === null && at.fallen.state === 'Gone' && left === 0,
+    `${text(fallen)}; ${left} monster-red pixels around (${fell.x}, ${fell.y}), where src/sim put it at its fall`,
+  );
+  await session.finishClip(play.context, page, 'strays-night', { from: clipFrom, decimate: true, width: 640 });
+  errors.push(...play.errors);
+
+  const close = await session.open(CLIP, { search: STRAYS_SEARCH, clock: 'paused' });
+  const middle = { x: CLIP.width / 2, y: CLIP.height / 2 };
+  await close.page.mouse.move(middle.x, middle.y);
+  await close.page.mouse.wheel(0, STRAYS_CLOSE.wheel);
+  await session.still(close.page);
+  const { pan } = STRAYS_CLOSE;
+  await session.drag(close.page, { x: middle.x - pan.x / 2, y: middle.y - pan.y / 2 }, { x: middle.x + pan.x / 2, y: middle.y + pan.y / 2 });
+  await session.still(close.page);
+  await session.reach(close.page, STRAY_STOPS.camp);
+  await session.still(close.page);
+  await session.screenshot(close.page, 'strays-night-beside-settlers');
+  const [closeAim] = aimSeven(STRAYS_CLOSE, [tileOf(at.camp)]);
+  const picked = await click(close.page, closeAim);
+  await session.screenshot(close.page, 'strays-panel');
+  session.check('at night beside the settlers at the camp a click on the shambler selects it', matches(picked, at.camp), text(picked));
+  await close.context.close();
+  errors.push(...close.errors);
+  session.check('no page errors', errors.length === 0, errors.join(' | ') || 'none');
+};
 
 SCENARIOS.people = async (session) => {
   const { said } = siteDriver(session);

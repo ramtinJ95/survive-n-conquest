@@ -10,6 +10,7 @@ import { BUILDINGS, Building } from '../../../../src/sim/buildings';
 import { DAYS_PER_SEASON, SEASONS, TICKS_PER_DAY } from '../../../../src/sim/calendar';
 import { dawnTick } from '../../../../src/sim/daylight';
 import { CUT_WORK_TICKS, FOOD_PER_TILE, FieldState, SOW_WORK_TICKS } from '../../../../src/sim/fields';
+import { SHAMBLER_HEALTH } from '../../../../src/sim/monsters';
 import { NAMES, Sex } from '../../../../src/sim/names';
 import { BENCHMARK_POPULATION } from '../../../../src/sim/sim';
 import { BUILDING_WORDS, JOB_WORDS, capital, neededGoods } from '../../../../src/ui/buildings';
@@ -26,6 +27,7 @@ import {
   PANELS,
   ROW_WORDS,
   SEX_WORDS,
+  SHAMBLER_WORDS,
   STATE_WORDS,
   STORE_WORDS,
   WORKSHOP_WORDS,
@@ -118,6 +120,7 @@ const words: Record<string, Record<string, string[]>> = {
     'Last year': yearReadings,
   },
   site: { Work: values(ROW_WORDS.work) },
+  shambler: { Doing: values(SHAMBLER_WORDS), Health: [`${SHAMBLER_HEALTH} of ${SHAMBLER_HEALTH}`] },
   ...Object.fromEntries(workshops.map((building) => [BUILDINGS[building].name, { Doing: [...workshopWords(building), ...anyone, ROW_WORDS.doing.nobody] }])),
 };
 for (const { name, places, job } of Object.values(BUILDINGS)) {
