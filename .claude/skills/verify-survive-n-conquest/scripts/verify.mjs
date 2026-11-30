@@ -9764,6 +9764,169 @@ SCENARIOS.strays = async (session) => {
   session.check('no page errors', errors.length === 0, errors.join(' | ') || 'none');
 };
 
+/**
+ * The `attacks` scenario plays seed 7 with `ATTACKS_SETTLERS` and no orders, so every household sleeps at the camp,
+ * with a girl of 9 and a boy of 7 among them. `scripts/attacks.ts` plays the same game in `src/sim` and gives the
+ * camp's waking, each blow, the deaths, the heals at dawn, and at each stop every settler and shambler.
+ */
+const ATTACKS_SETTLERS = 'm30,w28,w9,m7;m26,w25;m24,w23;m22,w21';
+const ATTACKS_SEARCH = `?seed=7&food=1000&settlers=${ATTACKS_SETTLERS}`;
+const ATTACKS_SIM = join(ROOT, '.claude/skills/verify-survive-n-conquest/scripts/attacks.ts');
+/** The settler the strays strike: the man of 24 when the game opens. */
+const ATTACKED = 6;
+/** The girl of 9, who keeps away from the shambler. */
+const YOUNG = 2;
+/** The clip keeps the clock, the camp, both panels at the bottom, and the news, and leaves out the toolbar. */
+const ATTACKS_CLIP = { crop: { x: 0, y: 0, width: 800, height: 540 }, width: 640, decimate: true, frames: 40 };
+/** The page reaches every stop but `end`, which only runs `attacks.ts` past the fall of the second stray at 01:03. */
+const ATTACK_STOPS = {
+  before: { day: 8, time: '00:40' },
+  resting: { day: 8, time: '00:51' },
+  woke: { day: 8, time: '00:52' },
+  unhoused: { day: 8, time: '01:00' },
+  young: { day: 8, time: '01:10' },
+  wounded: { day: 8, time: '01:15' },
+  fallen: { day: 8, time: '01:20' },
+  spot: { day: 8, time: '01:30' },
+  healed: { day: 8, time: '04:49' },
+  died: { day: 9, time: '01:01' },
+  end: { day: 9, time: '01:10' },
+};
+
+SCENARIOS.attacks = async (session) => {
+  const { reads, text, click } = selectionDriver(session);
+  const run = spawnSync('bun', [ATTACKS_SIM, ATTACKS_SETTLERS, '1000', JSON.stringify(Object.values(ATTACK_STOPS))], { cwd: ROOT, encoding: 'utf8' });
+  if (run.status !== 0) fail(`attacks.ts failed: ${run.stderr}`);
+  const { camp, strays, woke, blows, deaths, heals, stops: sim } = JSON.parse(run.stdout);
+  const at = Object.fromEntries(Object.keys(ATTACK_STOPS).map((name, index) => [name, sim[index]]));
+  const struck = blows.filter(({ id }) => id === ATTACKED);
+  const [first, second] = strays;
+  session.check(
+    'in src/sim the stray of day 7 wakes the camp, strikes the man of 24 three times, and falls at the camp at night; he heals 2 at dawn; the stray of day 8 kills him',
+    first?.fell?.atNight && first.fell.killed && woke[0]?.awake && struck.map(({ health }) => health).join() === '8,6,4,4,2,0' &&
+      heals.some(({ id, to }) => id === ATTACKED && to === 6) && deaths.length === 1 && deaths[0].id === ATTACKED && deaths[0].cause === 'Shambler' && second?.fell?.atNight && second.fell.killed,
+    `woke ${woke.map(({ minute, awake }) => `${minute} ${awake ? 'awake' : 'asleep'}`).join(', ')}; blows ${struck.map(({ minute, health }) => `${minute} to ${health}`).join(', ')}; heals ${JSON.stringify(heals)}; deaths ${JSON.stringify(deaths)}; strays fell ${strays.map(({ fell }) => fell?.minute).join(', ')}`,
+  );
+  const night = nightClose();
+  const { view } = night;
+  const settlerAt = (stop, id) => stop.settlers[id];
+  const aimSettler = (stop, id) => unitAim(view, settlerAt(stop, id).x, settlerAt(stop, id).y, SETTLER_MIDDLE);
+  const aimShambler = (stop) => unitAim(view, stop.shamblers[0].x, stop.shamblers[0].y, STRAY_MIDDLE);
+  const jorrin = settlerAt(at.resting, ATTACKED);
+  const isJorrin = (read) => read?.title === jorrin.name;
+  const health = (read) => read?.rows.Health ?? 'no Health row';
+  const box = ({ x, y }) => ({ x: x - STRAY_HALF, y: y - STRAY_HALF, width: 2 * STRAY_HALF, height: 2 * STRAY_HALF });
+  const newsLines = async (page) => ((await page.getByRole('log', { name: 'Settlement news' }).count()) > 0 ? page.getByRole('log', { name: 'Settlement news' }).locator('p').allTextContents() : []);
+
+  const play = await session.open(CLIP, { record: true, search: ATTACKS_SEARCH, clock: 'paused' });
+  const { page } = play;
+  await takeForageView(session, page, HIDES_YEAR_VIEW);
+  await takeNightClose(session, page, night);
+  await session.reach(page, ATTACK_STOPS.before);
+  await session.still(page);
+  const clipFrom = play.since();
+  const slow = { speed: '1' };
+
+  await session.reach(page, ATTACK_STOPS.resting, slow);
+  await session.still(page);
+  const resting = await click(page, aimSettler(at.resting, ATTACKED));
+  session.check(
+    `before the camp wakes a click on the man of 24 at his spot selects ${jorrin.name}, resting at the camp`,
+    isJorrin(resting) && resting.rows.Doing === 'Resting at the camp' && !('Health' in resting.rows),
+    text(resting),
+  );
+
+  await session.reach(page, ATTACK_STOPS.woke, slow);
+  await session.still(page);
+  const fighter = await reads(page);
+  const shambler = await click(page, aimShambler(at.woke));
+  await session.screenshot(page, 'attacks-1-woke');
+  const young = await click(page, aimSettler(at.woke, YOUNG));
+  session.check(
+    'the camp wakes when the shambler attacks on its ground: a fighter reads Fighting a shambler, and the shambler Attacking a settler',
+    at.woke.awake && isJorrin(fighter) && fighter.rows.Doing === 'Fighting a shambler' && shambler?.title === 'Shambler' && shambler.rows.Doing === 'Attacking a settler',
+    `${text(fighter)} | ${text(shambler)}; src/sim: awake ${at.woke.awake}, ${at.woke.settlers.map(({ name, state }) => `${name} ${state}`).join(', ')}`,
+  );
+  const away = (stop, id) => {
+    const settler = settlerAt(stop, id);
+    const foe = stop.shamblers[0];
+    const toward = Math.atan2(foe.y - camp.y, foe.x - camp.x);
+    const from = Math.atan2(settler.y - camp.y, settler.x - camp.x);
+    const across = Math.PI - Math.abs(((from - toward + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+    return { edge: Math.abs(settler.fromCamp - camp.radius) < 0.05, across };
+  };
+  const children = at.young.settlers.filter(({ age }) => age < 16);
+  session.check(
+    "the young walk away: a child's panel reads Keeping away from a shambler, and in src/sim the young stand at the far edge of the camp's disc from the shambler",
+    young?.title.split(',')[0] === settlerAt(at.woke, YOUNG).name && young.rows.Doing === 'Keeping away from a shambler' && children.length === 2 &&
+      children.every(({ id, state }) => state === 'Fleeing' && away(at.young, id).edge && away(at.young, id).across < Math.PI / 4),
+    `${text(young)}; src/sim at ${at.young.minute}: ${children.map(({ id, name, state, fromCamp }) => `${name} ${state} ${fromCamp.toFixed(2)} tiles from the center, ${((away(at.young, id).across * 180) / Math.PI).toFixed(0)} degrees from straight across`).join('; ')}`,
+  );
+  const again = await click(page, aimSettler(at.woke, ATTACKED));
+
+  await session.reach(page, ATTACK_STOPS.unhoused, slow);
+  await session.still(page);
+  await session.screenshot(page, 'attacks-unhoused-night');
+  await session.reach(page, ATTACK_STOPS.young, slow);
+  await session.still(page);
+  await session.screenshot(page, 'attacks-2-young');
+
+  await session.reach(page, ATTACK_STOPS.wounded, slow);
+  await session.still(page);
+  const wounded = await reads(page);
+  await session.screenshot(page, 'attacks-wounded-panel');
+  session.check(
+    "the wounded settler's panel reads Health 4 of 10, wounded",
+    isJorrin(again) && isJorrin(wounded) && health(wounded) === '4 of 10, wounded' && settlerAt(at.wounded, ATTACKED).health === 4,
+    `${text(wounded)}; src/sim health ${settlerAt(at.wounded, ATTACKED).health}`,
+  );
+  const fightAim = aimShambler(at.wounded);
+  await click(page, fightAim);
+  const fightShot = await session.screenshot(page, 'attacks-3-fight');
+  const fallAim = unitAim(view, first.fell.x, first.fell.y, STRAY_MIDDLE);
+  const redBefore = pixelsIn(fightShot, CLIP.width, box(fallAim), MONSTER_BY_FIRE).count;
+
+  await session.reach(page, ATTACK_STOPS.fallen, slow);
+  await session.still(page);
+  const fallen = await reads(page);
+  const fallenShot = await session.screenshot(page, 'attacks-4-fallen');
+  const redAfter = pixelsIn(fallenShot, CLIP.width, box(fallAim), MONSTER_BY_FIRE).count;
+  const clipTo = play.since() + 1;
+  session.check(
+    'the stray falls at the camp: its panel closes, and the monster red by the fire where it fought is gone',
+    fallen === null && at.fallen.shamblers.length === 0 && redBefore >= 10 && redAfter === 0,
+    `${text(fallen)}; ${redBefore} monster-red pixels around (${fallAim.x}, ${fallAim.y}) at ${at.wounded.minute}, ${redAfter} at ${at.fallen.minute}; src/sim: it fell at ${first.fell.minute}`,
+  );
+
+  await session.reach(page, ATTACK_STOPS.spot);
+  await session.still(page);
+  const back = await click(page, aimSettler(at.spot, ATTACKED));
+  await session.reach(page, ATTACK_STOPS.healed);
+  await session.still(page);
+  const healed = await reads(page);
+  await session.screenshot(page, 'attacks-5-healed');
+  session.check(
+    "after the dawn the wounded settler's panel reads Health 6 of 10, wounded",
+    isJorrin(back) && health(back) === '4 of 10, wounded' && isJorrin(healed) && health(healed) === '6 of 10, wounded',
+    `at ${at.spot.minute}: ${text(back)} | at ${at.healed.minute}: ${text(healed)}`,
+  );
+
+  await session.reach(page, ATTACK_STOPS.died);
+  await session.still(page);
+  const dead = await reads(page);
+  const lines = await newsLines(page);
+  await session.screenshot(page, 'attacks-news-death');
+  const [death] = deaths;
+  const deathLine = `Day ${death.minute.split(' ')[1]}, ${death.minute.slice(-5)}. ${death.name} was killed by a shambler.`;
+  session.check(
+    `the news says "${deathLine}", and the dead settler's panel reads Killed by a shambler at ${death.age} and no health`,
+    lines.includes(deathLine) && isJorrin(dead) && dead.rows.Doing === `Killed by a shambler at ${death.age}` && !('Health' in dead.rows),
+    `${lines.join(' | ') || 'no lines'}; ${text(dead)}`,
+  );
+  await session.finishClips(play.context, page, [{ label: 'attacks-night', from: clipFrom, to: clipTo, ...ATTACKS_CLIP }]);
+  session.check('no page errors', play.errors.length === 0, play.errors.join(' | ') || 'none');
+};
+
 SCENARIOS.people = async (session) => {
   const { said } = siteDriver(session);
   const { panel, reads, text, click, uiBoxes, apart } = selectionDriver(session);
