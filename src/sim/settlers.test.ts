@@ -34,7 +34,7 @@ describe('the settlers', () => {
   it('open the game as 8 villagers at the camp', () => {
     const sim = createSim(map, SETTLERS);
     expect(sim.villagers.count).toBe(8);
-    expect(sim.monsters.x.length).toBe(0);
+    expect(sim.monsters.used).toBe(0);
     expect(sim.camp).toBe(campTile(map));
     expect(everyone(sim, (id) => atCamp(sim, id))).toBe(true);
     const spots = new Set(Array.from(sim.villagers.x.subarray(0, sim.villagers.count), (x, id) => `${x},${sim.villagers.y[id]}`));

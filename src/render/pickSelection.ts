@@ -4,11 +4,13 @@ import { CAMP_LAYOUT } from './camp';
 import { kindOf, siteX0, siteY0 } from '../sim/buildings';
 import { type TileMap, heightAt } from '../sim/map';
 import { MAX_SITES, type Orders, SiteState } from '../sim/orders';
+import { MonsterState } from '../sim/monsters';
 import { VillagerState } from '../sim/villagerState';
 
 /** What the player can select. A building is a site or a finished building, by its slot in the sites table and its anchor tile. */
 export type Selection =
   | { readonly kind: 'villager'; readonly id: number }
+  | { readonly kind: 'shambler'; readonly row: number }
   | { readonly kind: 'building'; readonly slot: number; readonly anchor: number }
   | { readonly kind: 'camp' };
 
@@ -20,12 +22,19 @@ export interface PickScene {
   readonly villagers: Float32Array;
   /** One `VillagerState` per villager in id order. A villager inside its house cannot be picked. */
   readonly states: Uint8Array;
+  /** Monster positions as the worker publishes them, one pair per row of the monster table. */
+  readonly monsters: Float32Array;
+  /** One `MonsterState` per monster row. A row that is gone cannot be picked. */
+  readonly monsterStates: Uint8Array;
 }
 
 /** A settler's height in meters, feet to the top of its hair. */
 export const SETTLER_HEIGHT = 1.1;
 /** Half the width of a settler's body at its hem, in meters. */
 const SETTLER_HALF_WIDTH = 0.23;
+/** A shambler's height to the top of its head and half its width at its base, in meters, as the swarm draws it. */
+export const SHAMBLER_HEIGHT = 1.66;
+const SHAMBLER_HALF_WIDTH = 0.55;
 /** A settler is a few pixels tall from afar, so a click this close to its body still takes it. */
 export const SETTLER_REACH_PX = 16;
 /** Over a building or the camp a settler must be clicked almost on its body, so the gaps between settlers at the fire select the camp. */
@@ -76,29 +85,43 @@ function hiddenBy(cover: Box3 | null, camera: PerspectiveCamera): boolean {
   return sight.intersectBox(cover, hit) !== null && hit.distanceTo(eye) < chest.distanceTo(eye);
 }
 
-/** The pixels from a click to the nearest living settler's body, out of its house, that `cover` does not hide, and that settler, or Infinity and -1. */
-function nearestSettler(scene: PickScene, camera: PerspectiveCamera, x: number, y: number, width: number, height: number, cover: Box3 | null) {
-  const { map, villagers, states } = scene;
+/**
+ * The pixels from a click to the nearest body of a unit in `positions` that `shows` and that `cover` does not hide, and
+ * that unit, or Infinity and -1. A body is a segment from its feet to its height, `halfWidth` meters wide on each side.
+ */
+function nearestUnit(
+  map: TileMap,
+  positions: Float32Array,
+  shows: (unit: number) => boolean,
+  height: number,
+  halfWidth: number,
+  camera: PerspectiveCamera,
+  x: number,
+  y: number,
+  width: number,
+  screenHeight: number,
+  cover: Box3 | null,
+) {
   const half = map.size / 2;
-  const focal = height / (2 * Math.tan((camera.fov * Math.PI) / 360));
+  const focal = screenHeight / (2 * Math.tan((camera.fov * Math.PI) / 360));
   let best = Infinity;
   let id = -1;
-  for (let villager = 0; villager * 2 < villagers.length; villager++) {
-    if (states[villager] === VillagerState.Inside || states[villager] === VillagerState.Dead) continue;
-    const mapX = villagers[villager * 2]!;
-    const mapY = villagers[villager * 2 + 1]!;
+  for (let unit = 0; unit * 2 < positions.length; unit++) {
+    if (!shows(unit)) continue;
+    const mapX = positions[unit * 2]!;
+    const mapY = positions[unit * 2 + 1]!;
     const ground = heightAt(map, mapX, mapY);
     feet.set(mapX - half, ground, mapY - half);
     const depth = -view.copy(feet).applyMatrix4(camera.matrixWorldInverse).z;
     if (depth <= camera.near) continue;
-    chest.set(feet.x, ground + SETTLER_HEIGHT / 2, feet.z);
+    chest.set(feet.x, ground + height / 2, feet.z);
     if (hiddenBy(cover, camera)) continue;
-    head.set(feet.x, ground + SETTLER_HEIGHT, feet.z);
-    if (!toScreen(feet, camera, width, height) || !toScreen(head, camera, width, height)) continue;
-    const distance = Math.max(segmentDistance(x, y, feet, head) - (SETTLER_HALF_WIDTH * focal) / depth, 0);
+    head.set(feet.x, ground + height, feet.z);
+    if (!toScreen(feet, camera, width, screenHeight) || !toScreen(head, camera, width, screenHeight)) continue;
+    const distance = Math.max(segmentDistance(x, y, feet, head) - (halfWidth * focal) / depth, 0);
     if (distance < best) {
       best = distance;
-      id = villager;
+      id = unit;
     }
   }
   return { distance: best, id };
@@ -163,7 +186,7 @@ function nearestBuilding(scene: PickScene): { distance: number; selection: Selec
 
 /**
  * What a click at a point of the viewport, in pixels from its top left,
- * selects: the nearest settler within reach of its body, else the nearest
+ * selects: the nearest settler or shambler within reach of its body, else the nearest
  * building or the camp under the click, or null for bare ground. Over a
  * building or the camp a settler wins only when the click is almost on it and
  * the building does not hide it.
@@ -180,8 +203,11 @@ export function pickSelection(
   pointer.set((x / width) * 2 - 1, 1 - (y / height) * 2);
   ray.setFromCamera(pointer, camera);
   const building = nearestBuilding(scene);
-  const settler = nearestSettler(scene, camera, x, y, width, height, building.selection ? under : null);
+  const cover = building.selection ? under : null;
+  const { map, villagers, states, monsters, monsterStates } = scene;
+  const settler = nearestUnit(map, villagers, (id) => states[id] !== VillagerState.Inside && states[id] !== VillagerState.Dead, SETTLER_HEIGHT, SETTLER_HALF_WIDTH, camera, x, y, width, height, cover);
+  const shambler = nearestUnit(map, monsters, (row) => monsterStates[row] !== MonsterState.Gone, SHAMBLER_HEIGHT, SHAMBLER_HALF_WIDTH, camera, x, y, width, height, cover);
   const reach = building.selection ? SETTLER_OVER_BUILDING_PX : SETTLER_REACH_PX;
-  if (settler.distance <= reach) return { kind: 'villager', id: settler.id };
-  return building.selection;
+  if (Math.min(settler.distance, shambler.distance) > reach) return building.selection;
+  return shambler.distance < settler.distance ? { kind: 'shambler', row: shambler.id } : { kind: 'villager', id: settler.id };
 }

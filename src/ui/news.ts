@@ -1,6 +1,7 @@
 import { BUILDINGS, Building, needOf } from '../sim/buildings';
 import { TICKS_PER_DAY, dateAt, dayIndexAt } from '../sim/calendar';
 import { dawnDayAt, isNight } from '../sim/daylight';
+import { Side } from '../sim/monsters';
 import { type Sex, nameOf } from '../sim/names';
 import type { Orders } from '../sim/orders';
 import { Cause, VillagerState } from '../sim/villagerState';
@@ -10,7 +11,7 @@ import { BUILDING_WORDS, JOB_WORDS } from './buildings';
 import { formatTime } from './clock';
 import './news.css';
 
-type Seen = Pick<SimFrame, 'tick' | 'ripeThisYear' | 'frostAt' | 'fieldTiles' | 'frostLostThisYear' | 'children' | 'states' | 'causes' | 'missedMeals' | 'coldNights' | 'names' | 'sexes' | 'mothers' | 'fathers' | 'households' | 'couples' | 'workplaces' | 'workshopStops' | 'workshopWorked'>;
+type Seen = Pick<SimFrame, 'tick' | 'alarmAt' | 'alarmSide' | 'ripeThisYear' | 'frostAt' | 'fieldTiles' | 'frostLostThisYear' | 'children' | 'states' | 'causes' | 'missedMeals' | 'coldNights' | 'names' | 'sexes' | 'mothers' | 'fathers' | 'households' | 'couples' | 'workplaces' | 'workshopStops' | 'workshopWorked'>;
 
 /** Something that can befall a settler between two frames, and the words that say it of the settlers it befell. */
 interface NewsEvent {
@@ -118,7 +119,7 @@ const EVENTS: readonly NewsEvent[] = [
 interface SettlementEvent {
   readonly kind: string;
   readonly befell: (before: Seen, after: Seen) => boolean;
-  /** The number the line states, read from the frame in which it befell, 0 for a line that states none. */
+  /** The number the line states, read from the frame in which it befell, 0 for a line that states none, or the `Side` the alarm names. */
   readonly count: (frame: Seen) => number;
   readonly words: (count: number) => string;
 }
@@ -132,8 +133,24 @@ const frostDawned = (before: Seen, after: Seen) => {
   return dawnDayAt(lastStepped(before)) < day && dawnDayAt(lastStepped(after)) >= day && lastStepped(after) < after.frostAt;
 };
 
+/** The side of the camp a shambler comes from, in the words of the alarm. */
+export const SIDE_WORDS: Readonly<Record<Side, string>> = {
+  [Side.East]: 'east',
+  [Side.NorthEast]: 'north east',
+  [Side.North]: 'north',
+  [Side.NorthWest]: 'north west',
+  [Side.West]: 'west',
+  [Side.SouthWest]: 'south west',
+  [Side.South]: 'south',
+  [Side.SouthEast]: 'south east',
+};
+
+/** The kind of line the alarm makes. Its number is the `Side` it names, not a count. */
+export const ALARM = 'shambler comes';
+
 /** Every kind of news about the settlement as a whole, in the order a frame's lines are made, after the settlers' lines. */
 const SETTLEMENT_EVENTS: readonly SettlementEvent[] = [
+  { kind: ALARM, befell: (before, after) => after.alarmAt >= 0 && after.alarmAt !== before.alarmAt, count: (frame) => frame.alarmSide, words: (side) => `A shambler comes from the ${SIDE_WORDS[side as Side]}` },
   { kind: 'first ripe', befell: (before, after) => before.ripeThisYear === 0 && after.ripeThisYear > 0, count: () => 0, words: () => 'The first crop of the year is ripe' },
   { kind: 'frost coming', befell: (before, after) => frostDawned(before, after) && after.fieldTiles > 0, count: () => 0, words: () => 'A frost comes tonight' },
   {
@@ -146,7 +163,7 @@ const SETTLEMENT_EVENTS: readonly SettlementEvent[] = [
 
 /** A line shows for this long, in milliseconds of wall time, so it can be read at 8×. */
 export const LINE_MS = 30_000;
-/** At most this many lines show. A later line waits until one of them has shown for `LINE_MS`. */
+/** At most this many lines show. A later line waits until one of them has shown for `LINE_MS`, except the alarm, which shows at once in place of the oldest. */
 export const MOST_LINES = 4;
 /** Events of a kind within this many ticks of a line's first join that line, as the settlers who reach the camp over a dusk. */
 const JOIN_TICKS = TICKS_PER_DAY / 24;
@@ -233,7 +250,7 @@ function lineText(frame: Seen, line: Pick<NewsLine, 'kind' | 'tick' | 'ids'>): s
 /**
  * The settlement's news: who was born and to whom, who formed a household or a couple, who went hungry, who starved, who ate again, who had
  * a cold night, who froze, who died of old age, who started to work, who took a place at a
- * workplace, who left one, that the first crop of the year is ripe, on the day of the frost, on a map with a field, that it comes tonight, how many tiles it killed, and, at dusk, the worker at a workshop that did none of its work that day for lack of its input and why, found by comparing each
+ * workplace, who left one, that a shambler comes and from which side, that the first crop of the year is ripe, on the day of the frost, on a map with a field, that it comes tonight, how many tiles it killed, and, at dusk, the worker at a workshop that did none of its work that day for lack of its input and why, found by comparing each
  * frame with the one before, with the kinds of the buildings in `orders`.
  * The events of a kind close together in time make one line.
  */
@@ -251,6 +268,16 @@ export function createNews(orders: Orders) {
       let changed = false;
       const add = (kind: string, ids: readonly number[]) => {
         const joined = lines.findLast((line) => line.kind === kind && tick - line.tick < JOIN_TICKS);
+        const urgent = !joined && kind === ALARM && lines.length >= MOST_LINES;
+        if (urgent) {
+          const showing = lines.filter((line) => line.shown);
+          if (showing.length >= MOST_LINES) lines.splice(lines.indexOf(showing[0]!), 1);
+          const line = { kind, tick, ids: [], text: '', changedAt: now, shown: true };
+          line.text = lineText(frame, line);
+          lines.splice(showing.length >= MOST_LINES ? MOST_LINES - 1 : showing.length, 0, line);
+          changed = true;
+          return;
+        }
         const line = joined ?? { kind, tick, ids: [], text: '', changedAt: now, shown: lines.length < MOST_LINES };
         line.ids.push(...ids);
         line.ids.sort((a, b) => a - b);

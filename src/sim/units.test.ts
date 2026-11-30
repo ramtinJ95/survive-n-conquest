@@ -84,7 +84,7 @@ describe('the units', () => {
     let violations = 0;
     run(sim, 3000, () => {
       violations += standingOnWaterOrRock(map, sim.villagers.x.subarray(0, sim.villagers.count), sim.villagers.y.subarray(0, sim.villagers.count));
-      violations += standingOnWaterOrRock(map, sim.monsters.x, sim.monsters.y);
+      violations += standingOnWaterOrRock(map, sim.monsters.x.subarray(0, sim.monsters.used), sim.monsters.y.subarray(0, sim.monsters.used));
     });
     expect(violations).toBe(0);
   });

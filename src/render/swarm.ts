@@ -7,20 +7,20 @@ import {
   IcosahedronGeometry,
   InstancedMesh,
   type Material,
-  MeshLambertMaterial,
   Object3D,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Good } from '../sim/goods';
 import { heightAt, type TileMap } from '../sim/map';
 import { hashUnit } from '../sim/noise';
-import type { Population } from '../sim/sim';
+import { MAX_MONSTERS, MonsterState } from '../sim/monsters';
 import { VILLAGER_ROWS, VillagerState } from '../sim/villagerState';
 import { type Shapes, colored, firewoodShape, foodShape, hideShape, shapeMaterial } from './shapes';
 
 /** Villagers wear a saturated yellow and monsters a deep red, so neither reads as grass, sand, rock, or water from afar. */
 export const VILLAGER_COLOR = 0xf2c12e;
 export const MONSTER_COLOR = 0x9c1f2b;
+const MONSTER_HEAD_COLOR = 0xd8dccb;
 const SKIN_COLOR = 0xe8b48c;
 const HAIR_COLOR = 0x4a3222;
 const BELT_COLOR = 0x6b4a2b;
@@ -59,6 +59,17 @@ function bodyGeometry(): BufferGeometry {
     colored(new CylinderGeometry(0.2, 0.215, 0.06, 7).translate(0, 0.41, 0), BELT_COLOR),
     colored(new IcosahedronGeometry(0.2, 0).translate(0, 0.9, 0), SKIN_COLOR),
     colored(new IcosahedronGeometry(0.205, 0).rotateY(0.6).translate(0, 0.94, -0.05), HAIR_COLOR),
+  ]);
+}
+
+/**
+ * A monster is a deep red cone a head taller than a settler, with a pale bare head on its tip. The red reads by day,
+ * and the head, lit by nothing but the moon, still reads as a pale point at night, where a settler's yellow goes dark.
+ */
+function monsterGeometry(): BufferGeometry {
+  return mergeGeometries([
+    colored(new ConeGeometry(0.55, 1.45, 5).translate(0, 0.725, 0), MONSTER_COLOR),
+    colored(new IcosahedronGeometry(0.24, 0).translate(0, 1.42, 0), MONSTER_HEAD_COLOR),
   ]);
 }
 
@@ -101,6 +112,8 @@ export interface UnitFrame {
   readonly tick: number;
   readonly villagers: Float32Array;
   readonly monsters: Float32Array;
+  /** One `MonsterState` per monster row. */
+  readonly monsterStates: Uint8Array;
   readonly carried: Uint8Array;
   readonly states: Uint8Array;
   /** One `Good` per villager in id order: what each one wears. */
@@ -121,7 +134,7 @@ export interface UnitFrame {
  * clock is paused. They take the light of the scene, and they cast and take
  * its shadows.
  */
-export function createSwarm(map: TileMap, population: Population, shapes: Shapes, camp: number) {
+export function createSwarm(map: TileMap, shapes: Shapes, camp: number) {
   const half = map.size / 2;
   const campX = (camp % map.size) + 0.5;
   const campY = Math.floor(camp / map.size) + 0.5;
@@ -129,12 +142,7 @@ export function createSwarm(map: TileMap, population: Population, shapes: Shapes
   const hoods = group('villager hoods', hoodGeometry(), shapeMaterial(), VILLAGER_ROWS);
   const arms = group('villager arms', armGeometry(), shapeMaterial(), VILLAGER_ROWS * 2);
   const legs = group('villager legs', legGeometry(), shapeMaterial(), VILLAGER_ROWS * 2);
-  const monsters = group(
-    'monsters',
-    new ConeGeometry(0.55, 1.5, 5).translate(0, 0.75, 0),
-    new MeshLambertMaterial({ color: MONSTER_COLOR, flatShading: true }),
-    population.monsters,
-  );
+  const monsters = group('monsters', monsterGeometry(), shapeMaterial(), MAX_MONSTERS);
   const carriedLogs = group('carried logs', shapes.log, shapeMaterial(), VILLAGER_ROWS);
   const carriedStone = group('carried stone', shapes.stone, shapeMaterial(), VILLAGER_ROWS);
   const carriedFood = group('carried food', foodShape(), shapeMaterial(), VILLAGER_ROWS);
@@ -160,17 +168,19 @@ export function createSwarm(map: TileMap, population: Population, shapes: Shapes
   const pose = new Object3D();
   pose.rotation.order = 'YXZ';
 
-  const place = (mesh: InstancedMesh, positions: Float32Array) => {
+  const place = (mesh: InstancedMesh, positions: Float32Array, states: Uint8Array) => {
     const matrices = mesh.instanceMatrix.array;
-    const count = positions.length / 2;
-    for (let id = 0; id < count; id++) {
-      const x = positions[id * 2]!;
-      const y = positions[id * 2 + 1]!;
-      matrices[id * 16 + 12] = x - half;
-      matrices[id * 16 + 13] = heightAt(map, x, y);
-      matrices[id * 16 + 14] = y - half;
+    let drawn = 0;
+    for (let row = 0; row < states.length; row++) {
+      if (states[row] === MonsterState.Gone) continue;
+      const x = positions[row * 2]!;
+      const y = positions[row * 2 + 1]!;
+      matrices[drawn * 16 + 12] = x - half;
+      matrices[drawn * 16 + 13] = heightAt(map, x, y);
+      matrices[drawn * 16 + 14] = y - half;
+      drawn += 1;
     }
-    mesh.count = count;
+    mesh.count = drawn;
     mesh.instanceMatrix.needsUpdate = true;
   };
 
@@ -250,7 +260,7 @@ export function createSwarm(map: TileMap, population: Population, shapes: Shapes
      * command given while the clock is paused: it keeps each villager's gait and can still change what one carries.
      */
     show(frame: UnitFrame) {
-      place(monsters, frame.monsters);
+      place(monsters, frame.monsters, frame.monsterStates);
       act(frame);
       shown = frame.tick;
     },

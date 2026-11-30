@@ -11,6 +11,7 @@ import { type TileMap, sideOf, stepAllowed, tileAt, walkable } from './map';
 import { hashUnit } from './noise';
 import { NAMES, Sex } from './names';
 import { COLD, HUNGER, type Need, WARM_SOURCES, eat, lightFire, meetNeed, storeOf, wanting, warmth } from './needs';
+import { MonsterState, settleTrail } from './monsters';
 import { MAX_PATH, planPath } from './paths';
 import type { Sim } from './sim';
 import { CAMP_STORE } from './stores';
@@ -633,7 +634,10 @@ function leaveClosedLand(sim: Sim): void {
     if (!stands(sim, id) || flow.next[workTile] === -1) stopTask(sim, id);
     else if ((moved || !routeStands(map, villagers, id)) && !planPath(sim, id, workTile)) stopTask(sim, id);
   }
-  for (let id = 0; id < monsters.x.length; id++) standOn(sim, monsters.x, monsters.y, id, reached);
+  for (let row = 0; row < monsters.used; row++) {
+    const state = monsters.state[row];
+    if (state !== MonsterState.Gone && standOn(sim, monsters.x, monsters.y, row, reached) && state !== MonsterState.Looping) settleTrail(sim, row);
+  }
   for (let row = 0; row < MAX_ANIMALS; row++) if (animals.state[row] !== AnimalState.Gone) standOn(sim, animals.x, animals.y, row, grazed);
 }
 

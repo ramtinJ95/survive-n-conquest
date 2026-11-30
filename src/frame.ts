@@ -1,6 +1,7 @@
 import { ageOf } from './sim/aging';
 import { Good } from './sim/goods';
 import { type Readiness, readinessOf } from './sim/readiness';
+import type { Side } from './sim/monsters';
 import { type OrderChanges, type OrderOutcome, takeOrderChanges } from './sim/orders';
 import type { Sim, Speed } from './sim/sim';
 import { takeTileChanges } from './sim/tileChanges';
@@ -22,7 +23,15 @@ export interface ClockSnapshot {
  */
 export interface SimFrame extends ClockSnapshot {
   readonly villagers: Float32Array;
+  /** One position pair for every row of the monster table up to the highest that ever held a monster, living or not. */
   readonly monsters: Float32Array;
+  /** One `MonsterState` per monster row of `monsters`. A row that is `MonsterState.Gone` holds no monster. */
+  readonly monsterStates: Uint8Array;
+  /** The health of each monster row of `monsters`. */
+  readonly monsterHealth: Uint8Array;
+  /** The tick of the latest alarm, or -1, and the `Side` of the camp it named. */
+  readonly alarmAt: number;
+  readonly alarmSide: Side;
   /** One position pair for every row of the animal table, living or not. */
   readonly animals: Float32Array;
   /** One `AnimalKind` per animal row. */
@@ -157,7 +166,11 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     paused: sim.paused,
     over: sim.over,
     villagers: positions(villagers, count),
-    monsters: positions(sim.monsters),
+    monsters: positions(sim.monsters, sim.monsters.used),
+    monsterStates: sim.monsters.state.slice(0, sim.monsters.used),
+    monsterHealth: sim.monsters.health.slice(0, sim.monsters.used),
+    alarmAt: sim.monsters.alarmAt,
+    alarmSide: sim.monsters.alarmSide,
     animals: positions(sim.animals),
     animalKinds: sim.animals.kind.slice(),
     animalStates: sim.animals.state.slice(),
@@ -210,6 +223,8 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
   const transfer = [
     frame.villagers,
     frame.monsters,
+    frame.monsterStates,
+    frame.monsterHealth,
     frame.animals,
     frame.animalKinds,
     frame.animalStates,

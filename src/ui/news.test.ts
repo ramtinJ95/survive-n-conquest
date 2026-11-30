@@ -14,7 +14,10 @@ import { SETTLERS, type Sim, applyCommand, createSim, step } from '../sim/sim';
 import { CAMP_STORE } from '../sim/stores';
 import { at, mapFrom } from '../sim/testMaps';
 import { Cause, VillagerState } from '../sim/villagerState';
-import { LINE_MS, createNews, lineWords, listNames } from './news';
+import { ALARM, LINE_MS, SIDE_WORDS, createNews, lineWords, listNames } from './news';
+import { MonsterState, Side } from '../sim/monsters';
+import { firstTickOf, seasonAt } from '../sim/calendar';
+import { dawnTick } from '../sim/daylight';
 
 /** Runs a simulation, hearing a frame after every tick at 100 ms of wall time apiece, and keeps every line the news ever showed in its last words. */
 function listen(sim: Sim, ticks: number, each: () => void = () => {}) {
@@ -41,6 +44,22 @@ describe('the news of the harvest', () => {
     expect(sim.tally.ripened).toBeGreaterThan(ripe.length);
     expect(ripe).toEqual(['Day 6, 03:36. The first crop of the year is ripe.']);
     expect(lineWords('first ripe', 6 * TICKS_PER_DAY, ['Merek', 'Elsi'])).toBe('Day 7, 08:00. The first crop of the year is ripe.');
+  });
+});
+
+describe('the news of a shambler', () => {
+  it('says once a night that a shambler comes, and from which side', () => {
+    const sim = createSim(mapFrom(Array.from({ length: 128 }, () => '.'.repeat(128))), { villagers: 1, monsters: 0, campFood: 100, animals: false });
+    const start = firstTickOf(6);
+    sim.tick = start + TICKS_PER_DAY - dawnTick(seasonAt(start)) - 1;
+    const { said } = listen(sim, 2 * TICKS_PER_DAY);
+    const alarms = said.filter((line) => line.includes('shambler'));
+    expect(alarms).toHaveLength(2);
+    expect(alarms[0]).toMatch(/^Day 7, \d\d:\d\d\. A shambler comes from the (north|south|east|west|north east|north west|south east|south west)\.$/);
+    expect(alarms[1]).toMatch(/^Day 8, /);
+    expect(sim.monsters.state.subarray(0, sim.monsters.used)).not.toContain(MonsterState.Walking);
+    expect(lineWords(ALARM, 0, [], [], Side.SouthWest)).toBe('Day 1, 08:00. A shambler comes from the south west.');
+    expect(Object.values(SIDE_WORDS)).toHaveLength(8);
   });
 });
 
@@ -218,7 +237,7 @@ describe('the settlement news', () => {
 
   it('shows at most four lines, keeps a fifth waiting until one has shown long enough, and then shows it for as long', () => {
     const news = createNews(createOrders(mapFrom(Array.from({ length: 8 }, () => '.'.repeat(8)))));
-    const frame = (tick: number, missedMeals: number[]) => ({
+    const frame = (tick: number, missedMeals: number[], alarmAt = -1) => ({
       children: new Uint8Array(missedMeals.length),
       tick,
       states: new Uint8Array(missedMeals.length),
@@ -234,6 +253,8 @@ describe('the settlement news', () => {
       workplaces: new Int16Array(missedMeals.length).fill(-1),
       workshopStops: new Uint8Array(0),
       workshopWorked: new Uint8Array(0),
+      alarmAt,
+      alarmSide: Side.East,
       ripeThisYear: 0,
       frostAt: 25_400,
       fieldTiles: 0,
@@ -250,6 +271,40 @@ describe('the settlement news', () => {
     expect(news.prune(2 * LINE_MS + 400)).toBe(false);
     expect(news.prune(2 * LINE_MS + 600)).toBe(true);
     expect(news.lines()).toHaveLength(0);
+  });
+
+  it('shows the alarm at once in place of the oldest line when four show, and keeps the waiting lines waiting', () => {
+    const news = createNews(createOrders(mapFrom(Array.from({ length: 8 }, () => '.'.repeat(8)))));
+    const frame = (tick: number, missedMeals: number[], alarmAt = -1) => ({
+      children: new Uint8Array(missedMeals.length),
+      tick,
+      states: new Uint8Array(missedMeals.length),
+      causes: new Uint8Array(missedMeals.length),
+      missedMeals: Uint8Array.from(missedMeals),
+      coldNights: new Uint8Array(missedMeals.length),
+      names: Uint16Array.from(missedMeals, (_, id) => id),
+      sexes: new Uint8Array(missedMeals.length),
+      mothers: new Int32Array(missedMeals.length).fill(-1),
+      fathers: new Int32Array(missedMeals.length).fill(-1),
+      households: new Int16Array(missedMeals.length),
+      couples: new Int32Array(0),
+      workplaces: new Int16Array(missedMeals.length).fill(-1),
+      workshopStops: new Uint8Array(0),
+      workshopWorked: new Uint8Array(0),
+      alarmAt,
+      alarmSide: Side.South,
+      ripeThisYear: 0,
+      frostAt: 25_400,
+      fieldTiles: 0,
+      frostLostThisYear: 0,
+    });
+    news.hear(frame(0, [0, 0, 0, 0, 0]), 0);
+    for (let id = 0; id < 5; id++) news.hear(frame(1000 * (id + 1), [0, 1, 2, 3, 4].map((other) => (other <= id ? 1 : 0))), id * 1000);
+    expect(news.hear(frame(6000, [1, 1, 1, 1, 1], 5999), 5000)).toBe(true);
+    expect(news.lines().map(({ kind, ids }) => (kind === ALARM ? 'alarm' : ids[0]))).toEqual([1, 2, 3, 'alarm']);
+    expect(news.lines().at(-1)!.text).toBe('Day 3, 07:59. A shambler comes from the south.');
+    news.prune(LINE_MS + 1500);
+    expect(news.lines().map(({ kind, ids }) => (kind === ALARM ? 'alarm' : ids[0]))).toEqual([2, 3, 'alarm', 4]);
   });
 
   it('says at each dusk that the woodcutter split no firewood that day and why, once a day, and nothing on a day it split a log', () => {

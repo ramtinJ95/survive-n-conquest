@@ -5,7 +5,7 @@ import { AnimalKind } from '../src/sim/animals';
 import { BUILDINGS, Building, Job } from '../src/sim/buildings';
 import { MINUTES_PER_DAY, OPENING_MINUTE, TICKS_PER_DAY, TICKS_PER_SECOND, seasonAt, tickOfDay } from '../src/sim/calendar';
 import { CARRYING } from '../src/sim/carrying';
-import { isDawn, isNight } from '../src/sim/daylight';
+import { dawnTick, isDawn, isNight } from '../src/sim/daylight';
 import { EATING } from '../src/sim/eating';
 import { SOWING } from '../src/sim/fields';
 import { CUTTING, FETCHING_CROP } from '../src/sim/harvest';
@@ -18,6 +18,7 @@ import { TileKind, type TileMap, tileAt, walkable } from '../src/sim/map';
 import { campTile } from '../src/sim/camp';
 import { generateMap } from '../src/sim/mapgen';
 import { Claim, MAX_SITES, SiteState } from '../src/sim/orders';
+import { CLEAR_OF, MAX_MONSTERS, MonsterState, strayTiles } from '../src/sim/monsters';
 import { type Readiness, readinessOf } from '../src/sim/readiness';
 import { BENCHMARK_POPULATION, type Population, type Sim, type StartingHousehold, type StartingSettler, type Tally, applyCommand, createSim, step } from '../src/sim/sim';
 import { SUPPLYING } from '../src/sim/supplying';
@@ -131,6 +132,16 @@ const WINTER = { warmupTicks: 9 * TICKS_PER_DAY - (OPENING_MINUTE * TICKS_PER_DA
  */
 const HARVEST = { warmupTicks: 6 * TICKS_PER_DAY - (OPENING_MINUTE * TICKS_PER_DAY) / MINUTES_PER_DAY, campFood: WINTER.campFood };
 const RUNS = ['spring', 'winter', ...(FARM_GRID === 0 ? [] : ['harvest'])].filter((run) => !process.argv.includes(`--no-${run}`));
+/**
+ * The night run warms up the winter run's settlement to the dusk of day 10, the first winter day, on the 512 map, with
+ * no looping monsters. At that dusk `NIGHT.strays` shamblers come out under stage 7's rules, as `strayNight` sets them,
+ * on the few tiles of the ring that lie 20 tiles clear of the settlement that covers the map. It measures from that dusk to
+ * `NIGHT.afterDawn` ticks after the dawn, so the shamblers come out, walk, turn back, and fall in the measured ticks.
+ * `--no-night` leaves it out, and `--night-strays n` puts out n in place of 3000.
+ */
+const NIGHT_STRAYS_AT = process.argv.indexOf('--night-strays');
+const NIGHT = { size: 512, day: 9, strays: NIGHT_STRAYS_AT < 0 ? MAX_MONSTERS : Number(process.argv[NIGHT_STRAYS_AT + 1]), afterDawn: 500 } as const;
+const NIGHT_WARMUP = WINTER.warmupTicks + TICKS_PER_DAY - dawnTick('Winter');
 /** The youngest and the oldest age of the settlement in its later years, every age between as likely as another. */
 const AGES = { youngest: 16, oldest: 75 };
 /**
@@ -820,5 +831,71 @@ console.log(
     `but none on a lattice every ${STOCKPILE_SPACING} tiles, every tree and rock tile marked, up to ${SITE_GRID * SITE_GRID} house sites, ${HUT_GRID * HUT_GRID} hut sites, ${BARN_GRID * BARN_GRID} barn sites, ${LODGE_GRID * LODGE_GRID} lodge sites, ${WOODSHED_GRID * WOODSHED_GRID} woodshed sites, ${TAILOR_GRID * TAILOR_GRID} tailor's hut sites, and ${FARM_GRID * FARM_GRID} farm sites with a field of ${FIELD.width} by ${FIELD.depth} tiles each, stockpile on every other open tile, ` +
     `${WARMUP_TICKS} warm-up ticks in the spring run and ${WINTER.warmupTicks} in the winter run, then ${MEASURED_TICKS} measured ticks`,
 );
+/**
+ * The night run: the tick time from the dusk the shamblers come out at to `NIGHT.afterDawn` ticks after the dawn they
+ * turn back at, the largest tick at each, and what the shamblers did.
+ */
+function measureNight(): boolean {
+  const { size } = NIGHT;
+  const population: Population = { ...LATER_YEARS, monsters: 0, campFood: WINTER.campFood, strayNight: { day: NIGHT.day, strays: NIGHT.strays } };
+  const setupStart = performance.now();
+  const { sim } = setUp(size, population);
+  for (let id = BENCHMARK_POPULATION.villagers; id < sim.villagers.count; id++) die(sim, id, Cause.OldAge);
+  const setupMs = performance.now() - setupStart;
+  for (let tick = 0; tick < NIGHT_WARMUP; tick++) step(sim);
+  if (!isNight(sim.tick) || isNight(sim.tick - 1)) throw new Error(`the night run's warm-up ends at tick ${sim.tick}, not at a dusk`);
+  const clearTiles = strayTiles(sim, true);
+  const ringTiles = strayTiles(sim, false);
+  const living = sim.living;
+  const dusk = sim.tick;
+  const measured = 2 * dawnTick('Winter') + NIGHT.afterDawn;
+  const samples = new Float64Array(measured);
+  const { monsters } = sim;
+  let dawn = -1;
+  let walkingAtDawn = 0;
+  let besideCampAtDawn = 0;
+  let fellAt = -1;
+  let mostLiving = 0;
+  const heapBefore = fullGC();
+  for (let tick = 0; tick < measured; tick++) {
+    if (isDawn(sim.tick)) {
+      dawn = sim.tick;
+      for (let row = 0; row < monsters.used; row++) {
+        if (monsters.state[row] !== MonsterState.Walking) continue;
+        walkingAtDawn++;
+        const tile = Math.floor(monsters.y[row]!) * size + Math.floor(monsters.x[row]!);
+        if (sim.flow.next[tile] === sim.flow.goal) besideCampAtDawn++;
+      }
+    }
+    const start = performance.now();
+    step(sim);
+    samples[tick] = performance.now() - start;
+    let living = 0;
+    for (let row = 0; row < monsters.used; row++) if (monsters.state[row] !== MonsterState.Gone) living++;
+    mostLiving = Math.max(mostLiving, living);
+    if (dawn >= 0 && fellAt < 0 && living === 0) fellAt = sim.tick - 1;
+  }
+  const heapGrowth = fullGC() - heapBefore;
+  const largest = (from: number) => Math.max(...samples.subarray(from, from + TURN_TICKS));
+  const at = (tick: number) => samples[tick - dusk]!;
+  const fallTick = fellAt >= 0 ? at(fellAt) : NaN;
+  const sorted = Float64Array.from(samples).sort();
+  const p99 = quantile(sorted, 0.99);
+  const ms = (value: number) => `${value.toFixed(3)} ms`;
+  console.log(`\nmap ${size}x${size}, night run: ${NIGHT_WARMUP} warm-up ticks to the dusk of day ${NIGHT.day + 1}, the first winter day, then ${measured} measured ticks to ${NIGHT.afterDawn} after the dawn`);
+  console.log(`  median ${ms(quantile(sorted, 0.5))}, p99 ${ms(p99)}, max ${ms(sorted[sorted.length - 1]!)}`);
+  console.log(`  the dusk the shamblers come out at, tick ${dusk}: its own tick ${ms(at(dusk))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(0))}`);
+  console.log(`  the dawn they turn back at, tick ${dawn}: its own tick ${ms(at(dawn))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(dawn - dusk))}`);
+  console.log(`  the tick the last of them fell, ${fellAt}, ${fellAt - dawn} ticks after the dawn: ${ms(fallTick)}`);
+  console.log(
+    `  shamblers: ${mostLiving} out at once of the ${NIGHT.strays} the night sets, among ${living} living settlers, on the ${clearTiles} tiles of the ring that the rule keeping ${CLEAR_OF} tiles clear of every settler and building leaves of its ${ringTiles} with a walk to the camp; ` +
+      `the alarm at tick ${monsters.alarmAt}, ${monsters.alarmAt - dusk} ticks after the dusk; at the dawn ${walkingAtDawn} turned back, ${besideCampAtDawn} of them standing beside the camp`,
+  );
+  console.log(`  heap growth across the measured ticks, after a full collection at each end: ${heapGrowth} bytes`);
+  console.log(`  p99 against the ${LIMIT_MS} ms limit: ${p99 < LIMIT_MS ? 'PASS' : 'FAIL'}, ${((p99 / BUDGET_AT_8X_MS) * 100).toFixed(1)}% of the ${BUDGET_AT_8X_MS} ms tick at 8x; setup ${ms(setupMs)}`);
+  return p99 < LIMIT_MS && mostLiving === NIGHT.strays && fellAt === dawn + 450;
+}
+
 const results = RUNS.flatMap((run) => SIZES.map((size) => measure(size, run)));
+if (!process.argv.includes('--no-night')) results.push(measureNight());
 if (!results.every(Boolean)) process.exitCode = 1;
