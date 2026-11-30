@@ -390,7 +390,9 @@ function atCamp(state: number): boolean {
  */
 function keepCamp(sim: Sim, id: number): void {
   const { map, flow, villagers, monsters } = sim;
-  const foe = monsters.campAwake ? campFoe(sim, id) : -1;
+  const adult = ageAt(villagers, id, sim.tick) >= GROWN_AGE;
+  const reach = villagerBlow(villagers, id).reach;
+  const foe = monsters.campAwake ? campFoe(sim, id, adult ? reach : Infinity) : -1;
   if (foe < 0) {
     villagers.state[id] = VillagerState.Settling;
     villagers.foe[id] = -1;
@@ -399,9 +401,8 @@ function keepCamp(sim: Sim, id: number): void {
   }
   const foeX = monsters.x[foe]!;
   const foeY = monsters.y[foe]!;
-  if (ageAt(villagers, id, sim.tick) >= GROWN_AGE) {
+  if (adult) {
     villagers.state[id] = VillagerState.Fighting;
-    const reach = villagerBlow(villagers, id).reach;
     if ((villagers.x[id]! - foeX) ** 2 + (villagers.y[id]! - foeY) ** 2 > reach * reach) stepToward(map, villagers, id, foeX, foeY);
     return;
   }

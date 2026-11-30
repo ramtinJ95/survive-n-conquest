@@ -104,6 +104,25 @@ describe("a shambler's victim", () => {
   });
 });
 
+describe("a shambler's chase", () => {
+  it('walks round rock on its straight way, along its walk toward the camp, and reaches a sleeper beyond it', () => {
+    const rows = Array.from({ length: SIZE }, () => '.'.repeat(SIZE).split(''));
+    for (let y = 14; y <= 26; y++) rows[y]![26] = '#';
+    const sim = createSim(mapFrom(rows.map((row) => row.join(''))), population([COUPLE]));
+    sim.tick = duskOf(4) - 1;
+    for (let tick = 0; tick < 100; tick++) step(sim);
+    expect(states(sim)).toEqual([VillagerState.Settling, VillagerState.Settling]);
+    shamblerAt(sim, 27.5, centerY(sim));
+    let struck = -1;
+    for (let tick = 0; tick < 400 && struck < 0; tick++) {
+      step(sim);
+      if (healths(sim).some((health) => health < VILLAGER_HEALTH)) struck = tick;
+    }
+    expect(sim.monsters.state[0]).toBe(MonsterState.Attacking);
+    expect(struck).toBeGreaterThan(0);
+  });
+});
+
 describe('blows', () => {
   /** Runs `ticks` ticks of blows alone from the clock's tick, calling `each` before each, and returns every villager's health after each. */
   function blowsFrom(sim: Sim, ticks: number, each: (tick: number) => void = () => {}): number[][] {
@@ -260,6 +279,38 @@ describe('the camp', () => {
     for (const id of living) expect(sim.villagers.state[id]).toBe(VillagerState.Settling);
     for (let tick = 0; tick < 100; tick++) step(sim);
     for (const id of living) expect([sim.villagers.x[id], sim.villagers.y[id]]).toEqual(spots[id]);
+  });
+
+  it("sends an adult walking up to its foe to the nearest shambler on the ground, and keeps the foe its blow reaches", () => {
+    const sim = night([COUPLE]);
+    const { monsters } = sim;
+    shamblerAt(sim, centerX(sim) + 3, centerY(sim));
+    monsters.state[0] = MonsterState.Attacking;
+    monsters.target[0] = 1;
+    for (const row of [1, 2]) {
+      monsters.state[row] = MonsterState.Attacking;
+      monsters.health[row] = SHAMBLER_HEALTH;
+      monsters.target[row] = 1;
+      monsters.trailLength[row] = 1;
+    }
+    monsters.used = 3;
+    monsters.x[1] = monsters.x[2] = centerX(sim) - 3;
+    monsters.y[1] = monsters.y[2] = centerY(sim);
+    place(sim, 0, centerX(sim) + 0.5, centerY(sim));
+    step(sim);
+    step(sim);
+    expect(sim.villagers.state[0]).toBe(VillagerState.Fighting);
+    expect(sim.villagers.foe[0]).toBe(0);
+    monsters.x[1] = sim.villagers.x[0]! - 0.5;
+    monsters.y[1] = sim.villagers.y[0]!;
+    step(sim);
+    step(sim);
+    expect(sim.villagers.foe[0]).toBe(1);
+    monsters.x[2] = sim.villagers.x[0]! - 0.25;
+    monsters.y[2] = sim.villagers.y[0]!;
+    step(sim);
+    step(sim);
+    expect(sim.villagers.foe[0]).toBe(1);
   });
 
   /** Runs a fist fight at the camp from a shambler 7 tiles east of the center, ticks counted from the first blow. */

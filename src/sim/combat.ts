@@ -74,19 +74,21 @@ export function listShambler(sim: Sim, row: number): void {
 
 /**
  * The shambler a villager at the awake camp fights or walks away from, kept in
- * its `foe`: the one it had while that one hunts on the camp's ground, or else
- * the hunting shambler on the ground nearest the villager, equally near ones
- * to the lowest row, or -1.
+ * its `foe`: the one it had while that one hunts on the camp's ground within
+ * `keepWithin` tiles of the villager, or else the hunting shambler on the
+ * ground nearest the villager, equally near ones to the lowest row, or -1. A
+ * fighter keeps only the foe its blow reaches, so it fights the nearest one as
+ * it walks up; the young keep theirs anywhere on the ground.
  */
-export function campFoe(sim: Sim, id: number): number {
+export function campFoe(sim: Sim, id: number, keepWithin: number): number {
   const { villagers, monsters, shamblerGrid: grid } = sim;
   const { size } = sim.map;
   const cx = (sim.flow.goal % size) + 0.5;
   const cy = Math.floor(sim.flow.goal / size) + 0.5;
   const kept = villagers.foe[id]!;
-  if (kept >= 0 && onTheHunt(monsters.state[kept]!) && near(monsters.x[kept]!, monsters.y[kept]!, cx, cy, CAMP_GROUND)) return kept;
   const vx = villagers.x[id]!;
   const vy = villagers.y[id]!;
+  if (kept >= 0 && onTheHunt(monsters.state[kept]!) && near(monsters.x[kept]!, monsters.y[kept]!, cx, cy, CAMP_GROUND) && near(monsters.x[kept]!, monsters.y[kept]!, vx, vy, keepWithin)) return kept;
   const { head, next, cells } = grid;
   const cx1 = lastCell(grid, cx, CAMP_GROUND);
   const cy1 = lastCell(grid, cy, CAMP_GROUND);
