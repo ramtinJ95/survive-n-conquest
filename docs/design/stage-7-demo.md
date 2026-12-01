@@ -276,7 +276,23 @@ Under #70's rule each pull request ran only the scenarios its change can reach, 
 
 ### The stage's full sweep
 
-**[The sweep's results are not in yet. This section will give each scenario's checks and time, by part, and every failure.]**
+The stage's sweep ran at `main` `fc017dd`, the merge of #77, in four parts at once, each in its own pylon and driving its scenarios one at a time against one `launch`. `list` printed 42 scenarios, and the parts named all 42. Doctor passed 7 of 7 in each part, with the models present. `frames` and the benchmark were not run. Every check of every scenario passed but one, the check of `empty-house` that failed on infra-testbench, below. Six scenarios of part 3, `births`, `wearing`, `orders`, `cold`, `hunger`, and `seasons`, ran on infra-testbench only. Part 3 ran on infra-testbench, a slower node, at about 1.2 to 2.1 times stage 6's rj-firebat times, so the orchestrator started part 4 on rj-firebat to run part 3's last ten scenarios again. These numbers come from the orchestrator's report of the four runs.
+
+| Part | Node | CPUs, memory | Scenarios | Time | Mean load |
+| --- | --- | --- | --- | --- | --- |
+| 1 | rj-firebat | 5, 6 GiB | 12 | 1 h 45 min 59 s | 6.26 |
+| 2 | rj-firebat | 5, 5 GiB | 14 | 1 h 49 min 16 s | 6.5 |
+| 3 | infra-testbench, Intel Core i9-9880H | 6, 6 GiB | 16 | 3 h 16 min 40 s | 6.86 |
+| 4 | rj-firebat | 6, 7 GiB | 10, again from part 3 | 43 min 52 s | 7.4 |
+
+Each scenario's checks and time, in minutes and seconds:
+
+- **Part 1, rj-firebat.** `pairing` 56 of 56 in 36:02, `readiness` 28 of 28 in 12:51, `look` 28 of 28 in 12:17, `firewood-year` 5 of 5 in 8:05, `storing` 14 of 14 in 10:11, `growing-up` 14 of 14 in 5:33, `aging` 12 of 12 in 4:27, `clock` 24 of 24 in 4:26, `building` 22 of 22 in 4:03, `firewood` 21 of 21 in 4:01, `firewood-reason` 3 of 3 in 2:15, `terrain` 7 of 7 in 1:48.
+- **Part 2, rj-firebat.** `clothing` 22 of 22 in 19:24, `farm-counts` 18 of 18 in 14:06, `households` 11 of 11 in 13:14, `selecting` 42 of 42 in 12:09, `frost` 27 of 27 in 10:17, `harvest` 32 of 32 in 6:51, `clothing-reason` 5 of 5 in 6:15, `hunting` 17 of 17 in 6:29, `sowing` 25 of 25 in 3:43, `settlers` 8 of 8 in 3:44, `daylight` 7 of 7 in 3:17, `foraging` 18 of 18 in 2:24, `eating` 10 of 10 in 1:43, `spears` 22 of 22 in 5:40.
+- **Part 3, infra-testbench.** `births` 19 of 19 in 33:25, `wearing` 15 of 15 in 34:53, `orders` 92 of 92 in 21:16, `cold` 15 of 15 in 16:05, `hunger` 15 of 15 in 12:24, `seasons` 29 of 29 in 8:37, `empty-house` 10 of 11 in 8:09 and 10 of 11 again on a rerun in 8:13, `hauling` 21 of 21 in 8:32, `camera` 20 of 20 in 8:22, `gathering` 17 of 17 in 5:49, `people` 21 of 21 in 4:13, `swarm` 8 of 8 in 3:43, `window` 6 of 6 in 0:56, `strays` 21 of 21 in 13:29, `attacks` 10 of 10 in 7:51, `levy` 43 of 43 in 8:56.
+- **Part 4, rj-firebat, part 3's last ten again.** `empty-house` 11 of 11 in 5:11, `hauling` 21 of 21 in 4:34, `camera` 20 of 20 in 3:03, `gathering` 17 of 17 in 3:08, `people` 21 of 21 in 2:37, `swarm` 8 of 8 in 2:31, `window` 6 of 6 in 0:22, `strays` 21 of 21 in 10:18, `attacks` 10 of 10 in 5:56, `levy` 43 of 43 in 6:12.
+
+**The one failure.** On infra-testbench, `empty-house` failed its check `the news names household 3's deaths of old age at Day 6, 03:36` on both runs. At the stop where the check reads the log, 04:10 on day 6, the log read `no news`, while the house's panel read `Nobody` from 03:37, so the game did what the check expects. On rj-firebat in part 4 the same scenario passed 11 of 11. The part 3 worker's reading, which it did not measure: a news line shows for 30 s of wall time (`LINE_MS` in `src/ui/news.ts`), and the check steps the paused clock a minute at a time from 03:30 to 04:10 and reads the log only at 04:10, so on a slow machine the line is gone by then. The orchestrator is ordering a fix pull request for the harness.
 
 ## What the stage decided
 
@@ -344,6 +360,7 @@ The orchestrator has made no recommendation on these. A proposal written in a pu
 - No capture shows the children walking away from a shambler. They are too small at that zoom, and their panel and places in `src/sim` are checked instead. (#74)
 - 10 of #73's 16 scenarios did not run again after its last commits, which changed comments, an equivalent ring condition, `strays=off`, a guard on the walk back, and the alarm's place in the news. (#73)
 - #75 does not report the night run's largest ticks at the dusk and the dawn. (#75)
+- `empty-house`'s check of the news of household 3's deaths fails on a slow node, infra-testbench, and passes on rj-firebat. The cause, a news line gone before the check reads the log, is the part 3 worker's inference and is not measured. The orchestrator is ordering a fix to the harness. (the stage's sweep)
 - The clips' first and last minutes differ from their bodies'. #73's clip ends at 08:20 with the shambler at 1 of 15, where #73 says it falls at 08:24. #74's runs to 01:30 where #74 says 01:20. #75's runs from 11:40 to 18:29 and reaches 3 spears, where #75 says 11:35 to 18:35 and 4. (#73, #74, #75)
 - #73 noted that its clip, 6.8 MB, would need decimating for the demo set. The set fits with every clip whole, so none was decimated. (#73)
 
