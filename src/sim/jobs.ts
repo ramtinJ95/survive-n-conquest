@@ -1,8 +1,8 @@
 import { type Job, jobAt, kindOf, siteMidX, siteMidY } from './buildings';
 import { Good, putDownHeld } from './goods';
-import { SiteState, setSitePlaces } from './orders';
+import { SiteState, type SiteSwitch, setSitePlaces, setSiteSwitch } from './orders';
 import type { Sim } from './sim';
-import { NO_TASK, VillagerState } from './villagerState';
+import { Leave, NO_TASK, VillagerState } from './villagerState';
 import type { Villagers } from './villagers';
 
 /**
@@ -31,7 +31,7 @@ function assign(sim: Sim, id: number, slot: number): void {
   if (villagers.task[id] === NO_TASK && villagers.carried[id] !== Good.None) putDownHeld(sim, id);
 }
 
-/** The living villager without a job nearest the middle of a building in a straight line, or -1. Equally near villagers go to the lowest id. */
+/** The living villager without a job and not on leave nearest the middle of a building in a straight line, or -1. Equally near villagers go to the lowest id. */
 function nearestFree(sim: Sim, slot: number): number {
   const { villagers } = sim;
   const px = siteMidX(sim.orders.sites, slot);
@@ -39,7 +39,7 @@ function nearestFree(sim: Sim, slot: number): number {
   let best = -1;
   let bestDistance = Infinity;
   for (let id = 0; id < villagers.count; id++) {
-    if (villagers.state[id] === VillagerState.Dead || villagers.workplace[id]! >= 0 || !works(villagers, id)) continue;
+    if (villagers.state[id] === VillagerState.Dead || villagers.workplace[id]! >= 0 || villagers.leave[id] !== Leave.None || !works(villagers, id)) continue;
     const dx = villagers.x[id]! - px;
     const dy = villagers.y[id]! - py;
     const distance = dx * dx + dy * dy;
@@ -103,6 +103,13 @@ export function setPlaces(sim: Sim, slot: number, places: number): void {
   for (let id = 0; id < sim.villagers.count; id++) if (sim.villagers.workplace[id] === slot) workers++;
   for (; workers > wanted; workers--) assign(sim, lastHired(sim, slot), -1);
   fillPlaces(sim);
+}
+
+/** Turns a switch of a finished workplace on or off. A house is no workplace and has none. The levy reads the exemption at its next muster. */
+export function setSwitch(sim: Sim, slot: number, which: SiteSwitch, on: boolean): void {
+  const { sites } = sim.orders;
+  if (sites.state[slot] !== SiteState.Built || kindOf(sites, slot).places === 0) return;
+  setSiteSwitch(sim.orders, slot, which, on);
 }
 
 /** Opens the place of a villager that just died, and fills it by the nearest rule. */

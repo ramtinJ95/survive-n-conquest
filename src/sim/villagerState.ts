@@ -8,7 +8,9 @@
  * whose household has none walks the flow field to the camp center, then out
  * to its spot, where it stays until dawn. While a shambler attacks on the
  * camp's ground, an adult at the camp is fighting and anyone younger is fleeing
- * to the far edge of the camp. A dead villager is on the map no more.
+ * to the far edge of the camp. A levied man walks to a spearmaker's hut as a
+ * task, then is marching to the camp center and standing at the camp, day and
+ * night, or fighting on the levy's ground. A dead villager is on the map no more.
  */
 export const VillagerState = {
   Idle: 0,
@@ -22,8 +24,18 @@ export const VillagerState = {
   Dead: 8,
   Fighting: 9,
   Fleeing: 10,
+  Marching: 11,
+  Standing: 12,
 } as const;
 export type VillagerState = (typeof VillagerState)[keyof typeof VillagerState];
+
+/**
+ * Why a villager is away from its place, which it keeps while away and goes
+ * back to when the leave ends. `None` while it is not away. Stage 8's
+ * standing core and squads are further leaves.
+ */
+export const Leave = { None: 0, Levy: 1 } as const;
+export type Leave = (typeof Leave)[keyof typeof Leave];
 
 /** What a villager died of. A living villager's is `None`. */
 export const Cause = { None: 0, Hunger: 1, Cold: 2, OldAge: 3, Shambler: 4 } as const;

@@ -31,13 +31,19 @@ export function lacks(sim: Sim, household: number): number {
 }
 
 /**
+ * The settlers who eat at the camp: the living members of the households with
+ * no home, and while the levy stands the levied men who live in a house.
+ */
+export const campEaters = (sim: Sim) => sim.households.atCamp + sim.levy.housed;
+
+/**
  * The units of food the camp lacks to hold `DAYS_KEPT_AT_CAMP` of meals for the
- * living members of the households with no home, who eat there, up to what
- * the camp holds, counting the units on their way in.
+ * settlers who eat there, up to what the camp holds, counting the units on
+ * their way in.
  */
 export function campLacks(sim: Sim): number {
   const { stores } = sim;
-  const wanted = Math.min(DAYS_KEPT_AT_CAMP * MEALS_PER_DAY * sim.households.atCamp, stores.campLimit);
+  const wanted = Math.min(DAYS_KEPT_AT_CAMP * MEALS_PER_DAY * campEaters(sim), stores.campLimit);
   return wanted - stores.held[Good.Food - 1]![CAMP_STORE]! - stores.inbound[Good.Food - 1]![CAMP_STORE]!;
 }
 
@@ -60,13 +66,13 @@ function distanceTo(sim: Sim, store: number, px: number, py: number): number {
 
 /**
  * The store of firewood for store `to` nearest the point: a workshop. A home
- * also takes firewood from the camp while no household sleeps there, as
+ * also takes firewood from the camp while nobody eats and sleeps there, as
  * nothing else would burn it: the nearer of the camp and the workshop, and the
  * workshop when they are equally near.
  */
 function firewoodStore(sim: Sim, to: number, px: number, py: number): number {
   const workshop = nearestWorkshopWith(sim, px, py, Good.Firewood);
-  if (to === CAMP_STORE || sim.households.atCamp > 0 || free(sim.stores, CAMP_STORE, Good.Firewood) <= 0) return workshop;
+  if (to === CAMP_STORE || campEaters(sim) > 0 || free(sim.stores, CAMP_STORE, Good.Firewood) <= 0) return workshop;
   if (workshop < 0) return CAMP_STORE;
   return distanceTo(sim, CAMP_STORE, px, py) < distanceTo(sim, workshop, px, py) ? CAMP_STORE : workshop;
 }
@@ -137,7 +143,7 @@ function unattendedHome(sim: Sim, h: number): number {
  * while nobody sleeps there and it is nearer. A villager without a job then stocks the homes in which nobody can
  * carry: food for each, the household with the lowest number first, then
  * firewood for each in the same order. Then it keeps the camp stocked for the
- * households that sleep there: food from the barn or the empty house nearest
+ * settlers who sleep there, the levy among them: food from the barn or the empty house nearest
  * the camp, then firewood from the woodshed or the empty house nearest it. The
  * house is the one the villager lives in, its household's or the one it lodges
  * in.
@@ -168,7 +174,7 @@ function take(sim: Sim, id: number): boolean {
   const cx = (flow.goal % size) + 0.5;
   const cy = Math.floor(flow.goal / size) + 0.5;
   if (campLacks(sim) > 0 && fetchFor(sim, id, Good.Food, CAMP_STORE, cx, cy)) return true;
-  return households.atCamp > 0 && firewoodLacks(sim, CAMP_STORE) > 0 && fetchFor(sim, id, Good.Firewood, CAMP_STORE, cx, cy);
+  return campEaters(sim) > 0 && firewoodLacks(sim, CAMP_STORE) > 0 && fetchFor(sim, id, Good.Firewood, CAMP_STORE, cx, cy);
 }
 
 /**

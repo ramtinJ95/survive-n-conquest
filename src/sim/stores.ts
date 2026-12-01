@@ -1,7 +1,8 @@
-import { Building, nearestDoor, siteMidX, siteMidY } from './buildings';
+import { Building, kindOf, nearestDoor, siteMidX, siteMidY } from './buildings';
 import { GOOD_KINDS, Good, type Unit } from './goods';
 import { MAX_SITES, type Orders, SiteState } from './orders';
 import type { Sim } from './sim';
+import { outputRoom } from './workshops';
 
 /** The store id of the camp. Store `slot` below it is the store of the building in that site slot. */
 export const CAMP_STORE = MAX_SITES;
@@ -199,13 +200,20 @@ export function storeDoor(sim: Sim, store: number, px: number, py: number): numb
   return store === CAMP_STORE ? sim.flow.goal : nearestDoor(sim, store, px, py);
 }
 
+/** Whether a workshop holds a unit of `good` no carrier spoke for, or makes `good` and has room for one more, as `outputRoom` counts it. */
+function workshopOffers(sim: Sim, slot: number, wants: Wants, good: Unit): boolean {
+  if (wants === Wants.Unit) return free(sim.stores, slot, good) > 0;
+  return kindOf(sim.orders.sites, slot).recipe!.output === good && outputRoom(sim, slot) > 0;
+}
+
 /**
  * The finished workshop nearest a point in a straight line, to its middle,
- * that holds a unit of `good` no carrier has spoken for, or -1. A workshop
- * with no tile beside it that a walk from the camp reaches is passed over.
- * Equally near workshops go to the one finished first.
+ * that holds a unit of `good` no carrier has spoken for, or with `Wants.Room`
+ * that makes `good` and has room for one more, as `outputRoom` counts it, or -1. A
+ * workshop with no tile beside it that a walk from the camp reaches is passed
+ * over. Equally near workshops go to the one finished first.
  */
-export function nearestWorkshopWith(sim: Sim, px: number, py: number, good: Unit): number {
+export function nearestWorkshopWith(sim: Sim, px: number, py: number, good: Unit, wants: Wants = Wants.Unit): number {
   const { stores } = sim;
   const { sites } = sim.orders;
   let best = -1;
@@ -215,10 +223,22 @@ export function nearestWorkshopWith(sim: Sim, px: number, py: number, good: Unit
     const mx = siteMidX(sites, slot);
     const my = siteMidY(sites, slot);
     const distance = (mx - px) ** 2 + (my - py) ** 2;
-    if (distance < bestDistance && free(stores, slot, good) > 0 && nearestDoor(sim, slot, mx, my) >= 0) {
+    if (distance < bestDistance && workshopOffers(sim, slot, wants, good) && nearestDoor(sim, slot, mx, my) >= 0) {
       best = slot;
       bestDistance = distance;
     }
   }
   return best;
+}
+
+/** Whether a common store holds a good at all, as the camp and the barns hold food. */
+const heldInCommon = (good: Unit) => CAMP_ROW.limits[good] !== undefined || BUILDING_STORES[Building.Barn].limits[good] !== undefined;
+
+/**
+ * The store nearest a point with room for one more unit of a stored good on
+ * the ground: the nearest common store for a good the common stores hold, and
+ * for any other, such as a spear, the nearest workshop that holds it. Or -1.
+ */
+export function nearestStoreWithRoom(sim: Sim, px: number, py: number, good: Unit): number {
+  return heldInCommon(good) ? nearestCommonStore(sim, px, py, Wants.Room, good) : nearestWorkshopWith(sim, px, py, good, Wants.Room);
 }
