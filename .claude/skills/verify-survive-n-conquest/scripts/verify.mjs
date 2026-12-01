@@ -9618,12 +9618,15 @@ SCENARIOS['empty-house'] = async (session) => {
   );
 
   const readings = [];
+  const heard = new Map();
   const watch = (until) =>
     session.runUntil(
       page,
       async () => {
         const read = await reads(page);
-        readings.push({ at: await at(page), household: read?.rows.Household ?? null, food: read ? Number.parseInt(read.rows.Food, 10) : null });
+        const when = await at(page);
+        readings.push({ at: when, household: read?.rows.Household ?? null, food: read ? Number.parseInt(read.rows.Food, 10) : null });
+        for (const line of await lines(page)) if (!heard.has(line)) heard.set(line, when);
         return null;
       },
       { every: 1, until },
@@ -9636,9 +9639,10 @@ SCENARIOS['empty-house'] = async (session) => {
   await session.still(page);
   await session.screenshot(page, 'empty-house-day6-0410');
   const dawnEnd = a.since();
-  const news = await lines(page);
+  const news = [...heard.keys()];
   const deaths = news.filter((line) => line.startsWith(`${dawn?.news}.`) && line.includes('died of old age'));
-  session.check(`the news names household 3's deaths of old age at ${dawn?.news}`, deaths.length > 0, deaths.join(' | ') || news.join(' | ') || 'no news');
+  const firstRead = (line) => `${line} by ${heard.get(line)}`;
+  session.check(`the news names household 3's deaths of old age at ${dawn?.news}`, deaths.length > 0, deaths.map(firstRead).join(' | ') || news.map(firstRead).join(' | ') || 'no news');
 
   await session.reach(page, EMPTY_STOPS.next);
   const nextStart = a.since();
