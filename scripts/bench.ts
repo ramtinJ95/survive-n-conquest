@@ -109,6 +109,14 @@ const TAILOR_BESIDE_LODGE = 3;
  * neither.
  */
 const FARM_GRID = process.argv.includes('--no-farms') ? 0 : BARN_GRID;
+/**
+ * One spearmaker's hut stands on the first tile, ring by ring outward from
+ * `SPEARMAKER_FROM` tiles around the camp and row by row in each ring, that
+ * the rules take, placed after every other building so each keeps its slot.
+ * `--no-spears` places none, for the settlement measured before it.
+ */
+const SPEARMAKERS = process.argv.includes('--no-spears') ? 0 : 1;
+const SPEARMAKER_FROM = 4;
 const FIELD = { width: 6, depth: 4, south: 3 };
 /**
  * The winter run warms up to the midnight that opens day 10, the first day of
@@ -311,6 +319,11 @@ function firewoodIn(sim: Sim, kind: StoreKind): number {
 }
 
 /** The clothing in the tailor's huts. With the pieces put on, its growth over the measured ticks is the clothing made in them. */
+/** The spears in every store. Nothing takes a spear out of a spearmaker's hut yet, so every spear made is there. */
+function spearsHeld(sim: Sim): number {
+  return sim.stores.held[Good.Spear - 1]!.reduce((total, units) => total + units, 0);
+}
+
 function tailorClothing(sim: Sim): number {
   let clothing = 0;
   for (let slot = 0; slot < sim.orders.sites.used; slot++) clothing += sim.stores.held[Good.Clothing - 1]![slot]!;
@@ -371,7 +384,7 @@ const fieldOf = (x: number, y: number) => ({ x0: x - FIELD.width / 2 + 1, y0: y 
 function setUp(
   size: number,
   population: Population,
-): { sim: Sim; sites: number; huts: number; barns: number; lodges: number; woodsheds: number; tailors: number; farms: number; fieldTiles: number } {
+): { sim: Sim; sites: number; huts: number; barns: number; lodges: number; woodsheds: number; tailors: number; farms: number; fieldTiles: number; spearmakers: number } {
   const map = generateMap(SEED, size);
   const camp = campTile(map);
   for (let tile = 0; tile < size * size; tile++) {
@@ -427,8 +440,17 @@ function setUp(
     const outcome = applyCommand(sim, { kind: 'markArea', order: 'field', area: fieldOf(x, y) })!;
     if (outcome.ok) fieldTiles += outcome.tiles;
   }
+  let spearmakers = 0;
+  for (let ring = SPEARMAKER_FROM; spearmakers < SPEARMAKERS && ring <= BARE_REACH; ring++) {
+    for (let dy = -ring; dy <= ring && spearmakers < SPEARMAKERS; dy++) {
+      for (let dx = -ring; dx <= ring && spearmakers < SPEARMAKERS; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+        if (applyCommand(sim, { kind: 'place', building: Building.Spearmaker, x: (camp % size) + dx, y: Math.floor(camp / size) + dy })!.ok) spearmakers++;
+      }
+    }
+  }
   applyCommand(sim, { kind: 'markArea', order: 'stockpile', area: { x0: 0, y0: 0, x1: size - 1, y1: size - 1 } });
-  return { sim, sites, huts, barns, lodges, woodsheds, tailors, farms: placedFarms.length, fieldTiles };
+  return { sim, sites, huts, barns, lodges, woodsheds, tailors, farms: placedFarms.length, fieldTiles, spearmakers };
 }
 
 /** The straight-line length of each trip from a unit to where it goes, for the tasks of a kind taken in the measured ticks. */
@@ -458,7 +480,7 @@ function measure(size: number, run: string): boolean {
   const harvest = run === 'harvest';
   const population = winter ? { ...LATER_YEARS, campFood: WINTER.campFood } : harvest ? { ...LATER_YEARS, campFood: HARVEST.campFood } : LATER_YEARS;
   const setupStart = performance.now();
-  const { sim, sites, huts, barns, lodges, woodsheds, tailors, farms, fieldTiles } = setUp(size, population);
+  const { sim, sites, huts, barns, lodges, woodsheds, tailors, farms, fieldTiles, spearmakers } = setUp(size, population);
   for (let id = BENCHMARK_POPULATION.villagers; id < sim.villagers.count; id++) die(sim, id, Cause.OldAge);
   const setupMs = performance.now() - setupStart;
 
@@ -487,6 +509,13 @@ function measure(size: number, run: string): boolean {
   const cutBefore = sim.tally.cut;
   const clothingBefore = tailorClothing(sim);
   const clothedBefore = clothed(sim);
+  const spearHutsBefore = built(sim, Building.Spearmaker);
+  const spearmakersBefore = holding(sim, Job.Spearmaker);
+  const spearsBefore = spearsHeld(sim);
+  const spearFull = new Uint8Array(MAX_SITES);
+  const spearForLogs = new Uint8Array(MAX_SITES);
+  const spearForSites = new Uint8Array(MAX_SITES);
+  const spearNotStocked = new Uint8Array(MAX_SITES);
   const tailorFull = new Uint8Array(MAX_SITES);
   const tailorForHides = new Uint8Array(MAX_SITES);
   const tailorNotStocked = new Uint8Array(MAX_SITES);
@@ -590,6 +619,11 @@ function measure(size: number, run: string): boolean {
         else if (stopped === Stop.NoInput) stoppedForLogs[slot] = 1;
         else if (stopped === Stop.ForSites) stoppedForSites[slot] = 1;
         else if (stopped === Stop.NotStocked) stoppedNotStocked[slot] = 1;
+      } else if (sim.orders.sites.kind[slot] === Building.Spearmaker) {
+        if (stopped === Stop.Full) spearFull[slot] = 1;
+        else if (stopped === Stop.NoInput) spearForLogs[slot] = 1;
+        else if (stopped === Stop.ForSites) spearForSites[slot] = 1;
+        else if (stopped === Stop.NotStocked) spearNotStocked[slot] = 1;
       } else if (sim.orders.sites.kind[slot] === Building.Tailor) {
         if (stopped === Stop.Full) tailorFull[slot] = 1;
         else if (stopped === Stop.NoInput) tailorForHides[slot] = 1;
@@ -737,8 +771,9 @@ function measure(size: number, run: string): boolean {
   );
   const dressed = sim.tally.dressed - tallyBefore.dressed;
   const pieces = tailorClothing(sim) + dressed - clothingBefore;
+  const spears = spearsHeld(sim) - spearsBefore;
   console.log(
-    `  firewood in the measured ticks: ${sim.tally.batches - tallyBefore.batches - pieces} logs split, ${sim.tally.made - tallyBefore.made - pieces} firewood made, ` +
+    `  firewood in the measured ticks: ${sim.tally.batches - tallyBefore.batches - pieces - spears} logs split, ${sim.tally.made - tallyBefore.made - pieces - spears} firewood made, ` +
       `${firewoodIn(sim, StoreKind.Workshop)} in the woodsheds at the end; woodsheds that stopped at some measured tick: ${count(stoppedFull)} full, ` +
       `${count(stoppedForLogs)} with no log in reach, ${count(stoppedForSites)} leaving the logs to the building sites, ${count(stoppedNotStocked)} with logs off every stockpile`,
   );
@@ -751,6 +786,12 @@ function measure(size: number, run: string): boolean {
     `  clothing in the measured ticks: ${hunt.hides} hides left by kills, ${stockedHides(sim)} hides on stockpile tiles at the end, ${pieces} pieces made, ` +
       `${dressed} put on, ${tailorClothing(sim)} in the tailor's huts at the end; tailor's huts that stopped at some measured tick: ${count(tailorFull)} full, ${count(tailorForHides)} with no hide in reach, ${count(tailorNotStocked)} with hides off every stockpile; ` +
       `villagers that wear clothing ${clothedBefore} at the start and ${clothed(sim)} living at the end, ${tallyBefore.dressed} pieces put on in the warm-up ticks`,
+  );
+  console.log(
+    `  spearmaker's hut sites: ${spearmakers} placed by the camp, ${spearHutsBefore} built in the warm-up ticks, ` +
+      `${built(sim, Building.Spearmaker) - spearHutsBefore} in the measured ticks, ${spearmakers - built(sim, Building.Spearmaker)} unfinished at the end; ` +
+      `spearmakers ${spearmakersBefore} at the start and ${holding(sim, Job.Spearmaker)} at the end; spears in the measured ticks: ${spears} made, ${spearsHeld(sim)} in the huts at the end, ${spearsBefore} made in the warm-up ticks; ` +
+      `huts that stopped at some measured tick: ${count(spearFull)} full, ${count(spearForLogs)} with no log in reach, ${count(spearForSites)} leaving the logs to the building sites, ${count(spearNotStocked)} with logs off every stockpile`,
   );
   console.log(
     `  farm sites: ${farms} placed a quarter of a cell south of each barn, ${farmsBefore} built in the warm-up ticks, ` +
