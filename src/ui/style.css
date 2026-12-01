@@ -109,3 +109,54 @@ body {
   background: transparent;
   color: var(--accent);
 }
+
+/* The bell sits in the row of the camera-controls hint, left of the toolbar and below the news, so the clock keeps its width: at 960 by 540 the clock already reaches the Stockpiles panel. */
+.bell {
+  position: fixed;
+  right: calc(2 * var(--edge-gap) + 144px);
+  bottom: var(--edge-gap);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  /* Wide enough for Dismiss, so the button keeps its place when the levy stands. */
+  min-width: 96px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--panel-radius);
+  background: var(--panel);
+  box-shadow: var(--panel-shadow);
+  color: var(--ink);
+  font: 600 13px/1 var(--ui-font);
+  cursor: pointer;
+}
+
+.bell kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--panel-edge);
+  border-radius: 4px;
+  font: 11px/1.2 var(--ui-font);
+  color: var(--ink-soft);
+}
+
+.bell:hover {
+  background: var(--hover);
+}
+
+.bell:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.bell[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--ink-dark);
+}
+
+.bell[aria-pressed='true'] kbd {
+  border-color: rgb(0 0 0 / 0.25);
+  color: var(--ink-dark);
+}

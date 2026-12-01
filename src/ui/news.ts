@@ -4,14 +4,14 @@ import { dawnDayAt, isNight } from '../sim/daylight';
 import { Side } from '../sim/monsters';
 import { type Sex, nameOf } from '../sim/names';
 import type { Orders } from '../sim/orders';
-import { Cause, VillagerState } from '../sim/villagerState';
+import { Cause, Leave, VillagerState } from '../sim/villagerState';
 import { Stop } from '../sim/workshops';
 import type { SimFrame } from '../frame';
 import { BUILDING_WORDS, JOB_WORDS } from './buildings';
 import { formatTime } from './clock';
 import './news.css';
 
-type Seen = Pick<SimFrame, 'tick' | 'alarmAt' | 'alarmSide' | 'ripeThisYear' | 'frostAt' | 'fieldTiles' | 'frostLostThisYear' | 'children' | 'states' | 'causes' | 'missedMeals' | 'coldNights' | 'names' | 'sexes' | 'mothers' | 'fathers' | 'households' | 'couples' | 'workplaces' | 'workshopStops' | 'workshopWorked'>;
+type Seen = Pick<SimFrame, 'tick' | 'levyStands' | 'levyMen' | 'leaves' | 'alarmAt' | 'alarmSide' | 'ripeThisYear' | 'frostAt' | 'fieldTiles' | 'frostLostThisYear' | 'children' | 'states' | 'causes' | 'missedMeals' | 'coldNights' | 'names' | 'sexes' | 'mothers' | 'fathers' | 'households' | 'couples' | 'workplaces' | 'workshopStops' | 'workshopWorked'>;
 
 /** Something that can befall a settler between two frames, and the words that say it of the settlers it befell. */
 interface NewsEvent {
@@ -109,7 +109,7 @@ const EVENTS: readonly NewsEvent[] = [
         kind: `no work at ${BUILDING_WORDS[building].noun}, ${words[stop]}`,
         befell: (before, after, id, orders) => {
           const slot = after.workplaces[id]!;
-          return duskFell(before, after) && alive(after, id) && slot >= 0 && orders.sites.kind[slot] === building && after.workshopWorked[slot] === 0 && after.workshopStops[slot] === stop;
+          return duskFell(before, after) && alive(after, id) && after.leaves[id] === Leave.None && slot >= 0 && orders.sites.kind[slot] === building && after.workshopWorked[slot] === 0 && after.workshopStops[slot] === stop;
         },
         verb: () => `${words.none}: ${words[stop]}`,
       };
@@ -120,6 +120,8 @@ const EVENTS: readonly NewsEvent[] = [
 /** Something that befalls the settlement as a whole between two frames, and the words that say it. */
 interface SettlementEvent {
   readonly kind: string;
+  /** True for news of a player's command, which lands on the frame's own tick, not on the step before it. */
+  readonly commanded?: boolean;
   readonly befell: (before: Seen, after: Seen) => boolean;
   /** The number the line states, read from the frame in which it befell, 0 for a line that states none, or the `Side` the alarm names. */
   readonly count: (frame: Seen) => number;
@@ -153,6 +155,14 @@ export const ALARM = 'shambler comes';
 /** Every kind of news about the settlement as a whole, in the order a frame's lines are made, after the settlers' lines. */
 const SETTLEMENT_EVENTS: readonly SettlementEvent[] = [
   { kind: ALARM, befell: (before, after) => after.alarmAt >= 0 && after.alarmAt !== before.alarmAt, count: (frame) => frame.alarmSide, words: (side) => `A shambler comes from the ${SIDE_WORDS[side as Side]}` },
+  {
+    kind: 'bell rang',
+    commanded: true,
+    befell: (before, after) => !before.levyStands && after.levyStands,
+    count: (frame) => frame.levyMen,
+    words: (count) => `The bell rang, ${count.toLocaleString('en-US')} ${count === 1 ? 'man' : 'men'} called to the camp`,
+  },
+  { kind: 'levy dismissed', commanded: true, befell: (before, after) => before.levyStands && !after.levyStands, count: () => 0, words: () => 'The levy is dismissed' },
   { kind: 'first ripe', befell: (before, after) => before.ripeThisYear === 0 && after.ripeThisYear > 0, count: () => 0, words: () => 'The first crop of the year is ripe' },
   { kind: 'frost coming', befell: (before, after) => frostDawned(before, after) && after.fieldTiles > 0, count: () => 0, words: () => 'A frost comes tonight' },
   {
@@ -268,19 +278,19 @@ export function createNews(orders: Orders) {
       if (!before) return false;
       const tick = Math.max(frame.tick - 1, 0);
       let changed = false;
-      const add = (kind: string, ids: readonly number[]) => {
-        const joined = lines.findLast((line) => line.kind === kind && tick - line.tick < JOIN_TICKS);
+      const add = (kind: string, ids: readonly number[], at = tick) => {
+        const joined = lines.findLast((line) => line.kind === kind && at - line.tick < JOIN_TICKS);
         const urgent = !joined && kind === ALARM && lines.length >= MOST_LINES;
         if (urgent) {
           const showing = lines.filter((line) => line.shown);
           if (showing.length >= MOST_LINES) lines.splice(lines.indexOf(showing[0]!), 1);
-          const line = { kind, tick, ids: [], text: '', changedAt: now, shown: true };
+          const line = { kind, tick: at, ids: [], text: '', changedAt: now, shown: true };
           line.text = lineText(frame, line);
           lines.splice(showing.length >= MOST_LINES ? MOST_LINES - 1 : showing.length, 0, line);
           changed = true;
           return;
         }
-        const line = joined ?? { kind, tick, ids: [], text: '', changedAt: now, shown: lines.length < MOST_LINES };
+        const line = joined ?? { kind, tick: at, ids: [], text: '', changedAt: now, shown: lines.length < MOST_LINES };
         line.ids.push(...ids);
         line.ids.sort((a, b) => a - b);
         line.text = lineText(frame, line);
@@ -295,7 +305,7 @@ export function createNews(orders: Orders) {
         for (let id = 0; id < frame.states.length; id++) if (befell(before, frame, id, orders)) ids.push(id);
         if (ids.length > 0) add(kind, ids);
       }
-      for (const { kind, befell } of SETTLEMENT_EVENTS) if (befell(before, frame)) add(kind, []);
+      for (const { kind, commanded, befell } of SETTLEMENT_EVENTS) if (befell(before, frame)) add(kind, [], commanded ? frame.tick : tick);
       return changed;
     },
     /** Drops the lines that have shown long enough, shows the waiting lines that now have room, and returns whether the shown lines changed. */

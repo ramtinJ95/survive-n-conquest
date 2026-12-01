@@ -29,6 +29,9 @@ const MADE_SHOWN: readonly { readonly good: Unit; readonly label: string }[] = [
 
 const JOBS_SHOWN: readonly { readonly label: string }[] = [{ label: 'Settlers with a job' }, { label: 'Settlers with no job' }, { label: 'Children' }];
 
+/** The row that counts the levied men, shown only while the levy stands. */
+export const LEVY_SHOWN = { label: 'Levied men' } as const;
+
 /** The units of a good in the stores of each kind, from the units in each store by store id. */
 export function storeTotals(orders: Orders, held: Uint16Array): Record<StoreKind, number> {
   const totals: Record<StoreKind, number> = { [StoreKind.None]: 0, [StoreKind.Common]: 0, [StoreKind.Home]: 0, [StoreKind.Workshop]: 0 };
@@ -84,7 +87,7 @@ export function stockpileTotals(map: TileMap, claims: Uint8Array): Record<Good, 
  * the food in barns and at the camp as one total, the food in homes as another,
  * the firewood in woodsheds and at the camp as one total, the firewood in
  * homes as another, the spears in the spearmaker's huts, the settlers with and
- * without a job, and the children.
+ * without a job, the children, and the levied men while the levy stands.
  */
 export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders) {
   const panel = document.createElement('section');
@@ -107,6 +110,8 @@ export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders)
   const firewoodValues = FIREWOOD_SHOWN.map(row);
   const madeValues = MADE_SHOWN.map(row);
   const [withJob, withoutJob, children] = JOBS_SHOWN.map(row);
+  const levied = row(LEVY_SHOWN);
+  const leviedName = levied.previousElementSibling as HTMLElement;
   panel.append(title, list);
   root.append(panel);
 
@@ -131,6 +136,8 @@ export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders)
     setText(withJob!, String(counts.withJob));
     setText(withoutJob!, String(counts.withoutJob));
     setText(children!, String(counts.children));
+    leviedName.hidden = levied.hidden = !frame.levyStands;
+    setText(levied, String(frame.levyMen));
   };
 
   return {
