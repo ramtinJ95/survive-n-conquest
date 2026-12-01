@@ -1,10 +1,10 @@
-/* Anchored above the camera-controls hint and growing upward, kept below the stockpiles panel, which ends at 229 px with its Children row. At 320 px wide every kind of panel at its longest readings fits that height at 960 by 540, the settler's with its Health row at 253 of its 255 px. At 300 px its Home row wrapped and it needed 271. */
+/* Anchored above the camera-controls hint and growing upward, kept below the stockpiles panel, which ends at 247 px with its Children row, and at 224 px on a page 560 px tall or less, where its rows are set closer. At 320 px wide every kind of panel at its longest readings fits below 229 px at 960 by 540, the settler's with its Health row at 253 of its 255 px. At 300 px its Home row wrapped and it needed 271. */
 .selection {
   position: fixed;
   left: var(--edge-gap);
   bottom: calc(var(--edge-gap) + 44px);
   width: 320px;
-  max-height: calc(100% - var(--edge-gap) - 44px - 229px);
+  max-height: calc(100% - var(--edge-gap) - 44px - 247px);
   overflow: hidden;
   box-sizing: border-box;
   margin: 0;
@@ -17,6 +17,12 @@
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   user-select: none;
+}
+
+@media (max-height: 560px) {
+  .selection {
+    max-height: calc(100% - var(--edge-gap) - 44px - 229px);
+  }
 }
 
 .selection[hidden],
