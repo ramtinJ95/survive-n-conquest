@@ -319,9 +319,17 @@ function firewoodIn(sim: Sim, kind: StoreKind): number {
 }
 
 /** The clothing in the tailor's huts. With the pieces put on, its growth over the measured ticks is the clothing made in them. */
-/** The spears in every store. Nothing takes a spear out of a spearmaker's hut yet, so every spear made is there. */
+/** The spears in every store. Only the levy takes a spear out of a spearmaker's hut, and no run but the night run rings the bell, so every spear made in them is there. */
 function spearsHeld(sim: Sim): number {
   return sim.stores.held[Good.Spear - 1]!.reduce((total, units) => total + units, 0);
+}
+
+/** The spears on the ground, each dropped where a levied man who held it died. */
+function spearsOnGround(sim: Sim): number {
+  const { stackGood, stackSize } = sim.map;
+  let spears = 0;
+  for (let tile = 0; tile < stackGood.length; tile++) if (stackGood[tile] === Good.Spear) spears += stackSize[tile]!;
+  return spears;
 }
 
 function tailorClothing(sim: Sim): number {
@@ -915,10 +923,23 @@ function measureNight(): boolean {
   let worstDeaths = 0;
   let worstShamblersKilled = 0;
   let worstFighting = 0;
+  let bell = -1;
+  let bellCallMs = 0;
+  const levyAt = { bell: { men: 0, armed: 0 }, dawn: { men: 0, armed: 0 } };
+  const hutSpears = spearsHeld(sim);
   const heapBefore = fullGC();
   for (let tick = 0; tick < measured; tick++) {
+    const ringing = bell < 0 && monsters.alarmAt >= 0;
+    const callStart = performance.now();
+    if (ringing) {
+      applyCommand(sim, { kind: 'ringBell' });
+      bell = sim.tick;
+      bellCallMs = performance.now() - callStart;
+      levyAt.bell = { men: sim.levy.men, armed: sim.levy.armed };
+    }
     if (isDawn(sim.tick)) {
       dawn = sim.tick;
+      levyAt.dawn = { men: sim.levy.men, armed: sim.levy.armed };
       for (let row = 0; row < monsters.used; row++) {
         if (monsters.state[row] !== MonsterState.Walking && monsters.state[row] !== MonsterState.Attacking) continue;
         walkingAtDawn++;
@@ -930,7 +951,7 @@ function measureNight(): boolean {
     const shamblersKilled = tally.shamblersKilled;
     const start = performance.now();
     step(sim);
-    samples[tick] = performance.now() - start;
+    samples[tick] = performance.now() - (ringing ? callStart : start);
     const ran = sim.tick - 1;
     let living = 0;
     let shamblerBlows = 0;
@@ -971,6 +992,10 @@ function measureNight(): boolean {
   console.log(`\nmap ${size}x${size}, night run: ${NIGHT_WARMUP} warm-up ticks to the dusk of day ${NIGHT.day + 1}, the first winter day, then ${measured} measured ticks to ${NIGHT.afterDawn} after the dawn`);
   console.log(`  median ${ms(quantile(sorted, 0.5))}, p99 ${ms(p99)}, max ${ms(sorted[sorted.length - 1]!)}`);
   console.log(`  the dusk the shamblers come out at, tick ${dusk}: its own tick ${ms(at(dusk))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(0))}`);
+  console.log(
+    `  the bell at the alarm, before the step of tick ${bell}: the call ${ms(bellCallMs)}, with its step ${ms(at(bell))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(bell - dusk))}; ` +
+      `the levy: ${levyAt.bell.men} men called, ${levyAt.bell.armed} of them holding a spear then, ${levyAt.dawn.men} at the dawn with ${levyAt.dawn.armed} spears, ${sim.levy.men} at the end with ${sim.levy.armed}; the huts held ${hutSpears} spears at the dusk and ${spearsHeld(sim)} at the end, and ${spearsOnGround(sim)} lie on the ground`,
+  );
   console.log(`  the dawn they turn back at, tick ${dawn}: its own tick ${ms(at(dawn))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(dawn - dusk))}`);
   console.log(`  the tick the last of them fell, ${fellAt}, ${fellAt - dawn} ticks after the dawn: ${ms(fallTick)}`);
   console.log(
@@ -979,13 +1004,13 @@ function measureNight(): boolean {
   );
   console.log(
     `  the fighting: ${count(attacked)} settlers attacked (held as a target at least once), ${count(wounded)} wounded (took a blow), ${tally.killed - killedBefore} killed by shamblers; ` +
-      `${tally.shamblersKilled - shamblersKilledBefore} shamblers killed by fists`,
+      `${tally.shamblersKilled - shamblersKilledBefore} shamblers killed by settlers`,
   );
   console.log(
     worstTick < 0
       ? '  the worst fighting tick: no blow landed'
       : `  the worst fighting tick, the largest of those with a blow, tick ${worstTick} at ${clock(worstTick)}, ${worstTick - dusk} ticks after the dusk: ${ms(worstMs)}; ` +
-          `in it ${worstShamblerBlows} shambler blows and ${worstFists} blows of fists, ${worstDeaths} settlers killed, ${worstShamblersKilled} shamblers killed, ${worstFighting} settlers fighting`,
+          `in it ${worstShamblerBlows} shambler blows and ${worstFists} blows of settlers, ${worstDeaths} settlers killed, ${worstShamblersKilled} shamblers killed, ${worstFighting} settlers fighting`,
   );
   console.log(`  heap growth across the measured ticks, after a full collection at each end: ${heapGrowth} bytes`);
   console.log(`  p99 against the ${LIMIT_MS} ms limit: ${p99 < LIMIT_MS ? 'PASS' : 'FAIL'}, ${((p99 / BUDGET_AT_8X_MS) * 100).toFixed(1)}% of the ${BUDGET_AT_8X_MS} ms tick at 8x; setup ${ms(setupMs)}`);
