@@ -3659,15 +3659,26 @@ async function measurePanels(page, kinds = null, keep = false) {
       noteLine.hidden = note === null;
       list.hidden = rows.length === 0;
       const values = rows.map(() => document.createElement('span'));
+      const faced = [];
       list.replaceChildren(
         ...rows.flatMap(({ label, buttons }, row) => {
           const name = Object.assign(document.createElement('dt'), { textContent: label });
           const value = document.createElement('dd');
-          value.append(values[row], ...buttons.map(({ text, name }) => Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: name })));
+          const controls = buttons.map(({ text, name }) => Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: name }));
+          buttons.forEach(({ faces }, index) => faces && faced.push({ button: controls[index], faces }));
+          value.append(values[row], ...controls);
           return [name, value];
         }),
       );
       node.after(copy);
+      // A switch's button changes its face with the switch, so each copy wears the widest face it can show.
+      for (const { button, faces } of faced) {
+        const widths = faces.map((face) => {
+          button.textContent = face;
+          return { face, width: button.getBoundingClientRect().width };
+        });
+        button.textContent = widths.sort((a, b) => b.width - a.width)[0].face;
+      }
       const chosen = { title: keepLongest(title, title, titles) };
       rows.forEach(({ label, readings }, row) => (chosen[label] = keepLongest(values[row], values[row].parentElement, readings)));
       const { x, y, width, height } = copy.getBoundingClientRect();
@@ -10223,6 +10234,486 @@ SCENARIOS.attacks = async (session) => {
     `${lines.join(' | ') || 'no lines'}; ${text(dead)}`,
   );
   await session.finishClips(play.context, page, [{ label: 'attacks-night', from: clipFrom, to: clipTo, ...ATTACKS_CLIP }]);
+  session.check('no page errors', play.errors.length === 0, play.errors.join(' | ') || 'none');
+};
+
+/**
+ * The `levy` scenario plays seed 7 with 1000 food at the camp and no house, so every household sleeps at the camp and
+ * lives to the night of day 7, the first with a stray. At 08:00 on day 1 it gives, from `LEVY_VIEW`, the orders that
+ * `LEVY_ORDERS` in `scripts/levy.ts` names: `spears`' five Chop clicks, its stockpile, and its spearmaker's hut on
+ * (136, 127), its Chop drag of six trees more, and `sowing`'s field with a farm on (133, 127). The 22 logs build the hut
+ * and the farm and make 8 spears. The farm takes Merek and Ysa, and the player exempts it at once. At the alarm of 22:26
+ * on day 7 the bell calls the other three men, Ulvar the spearmaker, Jorrin, and Dorran. They fetch spears, gather at
+ * the camp, and kill the stray 11.6 tiles south of the camp at 00:14 on day 8, off the camp's ground, so the camp never
+ * wakes and the fists never strike. The player dismisses the levy at 05:30, while Merek cuts the field, and the men go
+ * back to their places with their spears. `levy.ts` plays the same game in `src/sim` and gives every stop.
+ */
+const LEVY_FOOD = 1000;
+const LEVY_SEARCH = `?seed=7&food=${LEVY_FOOD}`;
+const LEVY_SIM = join(ROOT, '.claude/skills/verify-survive-n-conquest/scripts/levy.ts');
+/** 36 m from the ground, looking east over the camp at (129, 131), so the hut, the farm, the field, and the stray's last walk from the south stand in one view. */
+const LEVY_VIEW = { wheel: -800, turn: { x: 424, y: 20 }, pan: { x: -54, y: 13 } };
+/**
+ * The tiles of the orders in the order `LEVY_ORDERS` gives them, and points over the roofs of the hut and the farm. The
+ * farm stands in front of the hut from this view, and a click low on the hut's roof hits the farm's box first, so the
+ * hut's points lie near the top of its box, 3 m over its tiles.
+ */
+const LEVY_TILES = {
+  trees: [[137, 129], [138, 130], [134, 131], [135, 134], [139, 130]],
+  stockpile: [[131, 131], [132, 132]],
+  spearmaker: [136, 127],
+  more: [[138, 129], [142, 133]],
+  field: [[129, 122], [134, 125]],
+  farm: [133, 127],
+  hutRoofs: [[136.5, 127.5, 2.8], [136.5, 127.5, 2.4], [137, 127.5, 2.0]],
+  farmRoofs: [[133.5, 127.5, 1.0], [133.5, 127.5, 0.5]],
+};
+/** The stops in the order the page reaches them. `act` is what the page does there, which `levy.ts` does at the same tick. */
+const LEVY_STOPS = {
+  exempt: { day: 1, time: '12:30', act: 'exempt' },
+  dusk: { day: 7, time: '19:00' },
+  bell: { day: 7, time: '22:27', act: 'bell' },
+  fetching: { day: 7, time: '22:51' },
+  armed: { day: 7, time: '23:03' },
+  gathered: { day: 7, time: '23:33' },
+  fighting: { day: 7, time: '23:45' },
+  wounded: { day: 8, time: '00:10' },
+  killed: { day: 8, time: '00:15' },
+  dawn: { day: 8, time: '04:49' },
+  dismissed: { day: 8, time: '05:30', act: 'bell' },
+  back: { day: 8, time: '06:00' },
+  carrying: { day: 8, time: '06:45' },
+};
+/** The farmer the exemption keeps at work, the levied man whose panel the scenario follows, and the spearmaker. */
+const LEVY_MEN = { exempt: 'Merek', followed: 'Dorran', spearmaker: 'Ulvar' };
+const LEVY_WORDS = {
+  arming: 'Levied, walking to fetch a spear',
+  marching: 'Levied, walking to the camp',
+  standing: 'Levied, standing at the camp',
+  fighting: 'Levied, fighting a shambler',
+};
+const BELL = { ring: { face: 'Bell', name: 'Ring the bell' }, dismiss: { face: 'Dismiss', name: 'Dismiss the levy' } };
+/** The clip keeps the whole clock panel with the bell, the camp, the hut, and the ground south of the camp where the levy kills the stray. */
+const LEVY_CLIP = { crop: { x: 160, y: 0, width: 640, height: 400 }, width: 560, colors: 48, decimate: true, frames: 80 };
+
+SCENARIOS.levy = async (session) => {
+  const { said } = siteDriver(session);
+  const { panel, reads, text, click, uiBoxes } = selectionDriver(session);
+  const at = async (page) => clockText(await session.gameMinutes(page));
+  const disjoint = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+  const describe = (box) => (box ? `${box.x.toFixed(0)},${box.y.toFixed(0)} ${box.width.toFixed(0)}x${box.height.toFixed(0)}` : 'missing');
+
+  const stops = Object.values(LEVY_STOPS);
+  const run = spawnSync('bun', [LEVY_SIM, String(LEVY_FOOD), JSON.stringify(stops)], { cwd: ROOT, encoding: 'utf8' });
+  if (run.status !== 0) fail(`levy.ts failed: ${run.stderr}`);
+  const sim = JSON.parse(run.stdout);
+  const simAt = Object.fromEntries(Object.keys(LEVY_STOPS).map((name, index) => [name, sim.stops[index]]));
+  const person = (stop, name) => simAt[stop].settlers.find((settler) => settler.name === name);
+  const leviedAt = (stop) => simAt[stop].settlers.filter((settler) => settler.levied);
+  const [stray] = sim.strays;
+  const men = Object.values(sim.levied).map(({ name }) => name);
+  session.check(
+    `in src/sim the hut takes ${LEVY_MEN.spearmaker} and the farm takes a man, ${LEVY_MEN.exempt}, beside a woman, both before ${LEVY_STOPS.exempt.time} on day 1, and the hut holds 8 spears at the dusk of day 7`,
+    sim.built.spearmaker?.workers.join() === `${LEVY_MEN.spearmaker} (man)` &&
+      sim.built.farm?.workers.includes(`${LEVY_MEN.exempt} (man)`) && sim.built.farm.workers.some((worker) => worker.endsWith('(woman)')) &&
+      sim.built.farm.tick < simAt.exempt.tick && simAt.dusk.spears === 8,
+    `${JSON.stringify(sim.built)}; spears at the dusk ${simAt.dusk.spears}`,
+  );
+  session.check(
+    `in src/sim the first stray comes from the ${sim.alarm?.side} at the dusk of day 7, the bell calls every man but the exempt farmer, the levy kills the stray at night on its ground and off the camp's, and nobody dies`,
+    stray?.out.minute === 'day 7 19:12' && sim.alarm?.minute === 'day 7 22:26' &&
+      men.length === 3 && !men.includes(LEVY_MEN.exempt) && men.includes(LEVY_MEN.followed) && men.includes(LEVY_MEN.spearmaker) &&
+      stray.fell?.atNight && stray.fell.struck && stray.fell.health > 0 && stray.fell.fromCamp <= sim.levyGround && stray.fell.fromCamp > sim.campGround &&
+      stray.fell.tick < simAt.killed.tick && sim.killed === 0 && sim.living === 8,
+    `alarm ${JSON.stringify(sim.alarm)}; levied ${men.join(', ')}; fell ${JSON.stringify(stray?.fell)}; killed ${sim.killed}, living ${sim.living}`,
+  );
+
+  const tiles = aimSeven(LEVY_VIEW, [...LEVY_TILES.trees, ...LEVY_TILES.stockpile, LEVY_TILES.spearmaker, ...LEVY_TILES.more, ...LEVY_TILES.field, LEVY_TILES.farm], true);
+  const spots = {
+    trees: tiles.slice(0, 5),
+    stockpile: tiles.slice(5, 7),
+    spearmaker: tiles[7],
+    more: tiles.slice(8, 10),
+    field: tiles.slice(10, 12),
+    farm: tiles[12],
+    hutRoofs: aimSeven(LEVY_VIEW, LEVY_TILES.hutRoofs),
+    farmRoofs: aimSeven(LEVY_VIEW, LEVY_TILES.farmRoofs),
+  };
+  const settlerAt = (stop, name) => {
+    const { x, y } = person(stop, name);
+    return unitAim(LEVY_VIEW, x, y, SETTLER_MIDDLE);
+  };
+
+  const play = await session.open(CLIP, { record: true, search: LEVY_SEARCH, clock: 'paused' });
+  const { page } = play;
+  const bell = (words) => page.getByRole('button', { name: words.name, exact: true });
+  const bellReads = async () =>
+    page.locator('button.bell').evaluate((button) => ({ name: button.getAttribute('aria-label'), face: button.querySelector('span')?.textContent.trim() ?? '', key: button.querySelector('kbd')?.textContent.trim() ?? '', pressed: button.getAttribute('aria-pressed') }));
+  const stockpiles = async () =>
+    page.getByRole('status', { name: 'Stockpiles' }).evaluate((node) => {
+      const rows = {};
+      for (const name of node.querySelectorAll('dt')) {
+        const value = name.nextElementSibling;
+        rows[name.textContent.trim()] = { value: value?.textContent.trim() ?? '', shown: name.getClientRects().length > 0 && Boolean(value) && value.getClientRects().length > 0 };
+      }
+      return rows;
+    });
+  const leviedRow = (rows) => (rows['Levied men'] ? `Levied men ${rows['Levied men'].value}, ${rows['Levied men'].shown ? 'shown' : 'hidden'}` : 'no Levied men row');
+  const newsLines = async () => ((await page.getByRole('log', { name: 'Settlement news' }).count()) > 0 ? page.getByRole('log', { name: 'Settlement news' }).locator('p').allTextContents() : []);
+  const away = async () => {
+    const toolbar = await page.getByRole('toolbar', { name: 'Orders' }).boundingBox();
+    await page.mouse.move(toolbar.x + toolbar.width / 2, toolbar.y + 2);
+  };
+  const press = async (at) => {
+    await page.mouse.move(at.x, at.y, { steps: 3 });
+    await page.mouse.down();
+    await page.mouse.up();
+  };
+  const unselect = async () => {
+    const close = panel(page).getByRole('button', { name: 'Close selection' });
+    if ((await close.count()) > 0 && (await close.isVisible())) await close.click();
+    await session.still(page);
+  };
+  const clickTitled = async (roofs, title) => {
+    let read = null;
+    for (const roof of roofs) {
+      read = await click(page, roof);
+      if (read?.title === title) break;
+    }
+    return read;
+  };
+  const levyButton = async () => {
+    const button = panel(page).locator('dd button').filter({ hasText: /^(Exempt|Call)$/ });
+    return (await button.count()) === 1 ? button.evaluate((node) => ({ face: node.textContent.trim(), name: node.getAttribute('aria-label') })) : null;
+  };
+  /** The bell's box against every other box at each size, with a tool picked so the status line shows. */
+  const bellLayout = async (words) => {
+    const layouts = [];
+    for (const size of READY_SIZES) {
+      await page.setViewportSize(size);
+      await session.settle(page);
+      await away();
+      await page.keyboard.press('KeyP');
+      await said(page, /Drag over open ground/);
+      const box = await bell(words).boundingBox();
+      const { selection, ...others } = await uiBoxes(page);
+      const { clock } = others;
+      const inside = box && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height;
+      const clashes = Object.entries(others).filter(([, other]) => other && box && !disjoint(box, other)).map(([name]) => name);
+      layouts.push({ size, box, ok: Boolean(inside) && Boolean(clock) && (await bell(words).isVisible()) && clashes.length === 0 && Boolean(others.stockpiles && others.toolbar && others.status && others.hints), detail: [`${size.width}x${size.height} bell ${describe(box)}${clashes.length ? `, covers ${clashes.join(', ')}` : ''}`, `clock ${describe(clock)}`, ...Object.entries(others).map(([name, other]) => `${name} ${describe(other)}`)].join('; ') });
+      if (size === CLIP) await session.screenshot(page, `levy-bell-${words === BELL.ring ? 'ring' : 'dismiss'}-960x540`);
+      await page.keyboard.press('Escape');
+    }
+    await page.setViewportSize(CLIP);
+    await session.settle(page);
+    await session.still(page);
+    return layouts;
+  };
+
+  await takeForageView(session, page, LEVY_VIEW);
+  const given = [];
+  const chop = async (spot) => {
+    await press(spot);
+    const line = await said(page, /trees? marked for felling/);
+    await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+    await said(page, /Drag over trees/);
+    return line;
+  };
+  await away();
+  await page.keyboard.press('KeyC');
+  for (const [index, spot] of spots.trees.entries()) given.push({ label: `tree${index + 1}`, line: await chop(spot) });
+  await page.keyboard.press('Escape');
+  const drag = async (key, [from, to], pattern) => {
+    await away();
+    await page.keyboard.press(key);
+    await session.drag(page, from, to);
+    const line = await said(page, pattern);
+    await page.keyboard.press('Escape');
+    return line;
+  };
+  const place = async (key, spot, pattern) => {
+    await away();
+    await page.keyboard.press(key);
+    await press(spot);
+    const line = await said(page, pattern);
+    await page.keyboard.press('Escape');
+    return line;
+  };
+  given.push({ label: 'stockpile', line: await drag('KeyP', spots.stockpile, /joins? the stockpile zone/) });
+  given.push({ label: 'spearmaker', line: await place('KeyJ', spots.spearmaker, /^Spearmaker's hut site placed/) });
+  given.push({ label: 'more', line: await drag('KeyC', spots.more, /trees? marked for felling/) });
+  given.push({ label: 'field', line: await drag('KeyI', spots.field, /join the field/) });
+  given.push({ label: 'farm', line: await place('KeyO', spots.farm, /^Farm site placed/) });
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  const wanted = (label) => {
+    const outcome = sim.outcomes[label];
+    if (label === 'spearmaker') return "Spearmaker's hut site placed.";
+    if (label === 'farm') return 'Farm site placed.';
+    const unit = outcome.tiles === 1 ? 'tree' : 'trees';
+    if (label === 'stockpile') return `${outcome.tiles} tiles join the stockpile zone.`;
+    if (label === 'field') return `${outcome.tiles} tiles join the field.`;
+    return `${outcome.tiles} ${unit} marked for felling.`;
+  };
+  const wrong = given.filter(({ label, line }) => !sim.outcomes[label]?.ok || !line.startsWith(wanted(label)));
+  session.check(
+    `the ${given.length} orders of levy.ts are given through the toolbar at 08:00 on day 1, each as src/sim takes it and as its status line says`,
+    given.length === Object.keys(sim.outcomes).length && wrong.length === 0,
+    given.map(({ label, line }) => `${label}: "${line}"${wrong.some((entry) => entry.label === label) ? `, wanted "${wanted(label)}"` : ''}`).join('; '),
+  );
+
+  await session.reach(page, LEVY_STOPS.exempt);
+  await session.still(page);
+  const siteLabels = (await page.getByRole('status', { name: "Spearmaker's hut site" }).count()) + (await page.getByRole('status', { name: 'Farm site' }).count());
+  const hutBefore = await clickTitled(spots.hutRoofs, "Spearmaker's hut");
+  session.check(
+    `at ${await at(page)} the spearmaker's hut and the farm stand, and the hut's panel names ${LEVY_MEN.spearmaker} as its spearmaker and reads that the bell calls its men`,
+    siteLabels === 0 && hutBefore?.rows?.Spearmaker === LEVY_MEN.spearmaker && hutBefore.rows.Levy === 'Called by the bell',
+    `${siteLabels} site labels; the panel reads "${text(hutBefore)}"`,
+  );
+  const farmBefore = await clickTitled(spots.farmRoofs, 'Farm');
+  const exemptButton = await levyButton();
+  session.check(
+    `at ${await at(page)} the farm's panel names its farmers, ${LEVY_MEN.exempt} among them, and its Levy row reads Called by the bell beside a button Exempt, named Exempt from the levy`,
+    farmBefore?.title === 'Farm' && (farmBefore.rows.Farmers ?? '').includes(LEVY_MEN.exempt) && farmBefore.rows.Levy === 'Called by the bell' && exemptButton?.face === 'Exempt' && exemptButton.name === 'Exempt from the levy',
+    `the panel reads "${text(farmBefore)}"; its button reads ${JSON.stringify(exemptButton)}`,
+  );
+  await panel(page).getByRole('button', { name: 'Exempt from the levy', exact: true }).click();
+  await session.still(page);
+  const farmExempt = await reads(page);
+  const callButton = await levyButton();
+  session.check(
+    'a click on Exempt exempts the farm: its Levy row reads Exempt, and the button turns to Call, named Call to the levy',
+    farmExempt?.rows?.Levy === 'Exempt' && callButton?.face === 'Call' && callButton.name === 'Call to the levy',
+    `the panel reads "${text(farmExempt)}"; its button reads ${JSON.stringify(callButton)}`,
+  );
+  await unselect();
+
+  await session.reach(page, LEVY_STOPS.dusk);
+  await session.still(page);
+  const duskBell = await bellReads();
+  const duskRows = await stockpiles();
+  session.check(
+    `at ${await at(page)} the bell, Bell on its face and V its key, named Ring the bell, not pressed, and the Stockpiles panel shows no Levied men row while no levy stands`,
+    duskBell.name === BELL.ring.name && duskBell.face === BELL.ring.face && duskBell.key === 'V' && duskBell.pressed === 'false' && !duskRows['Levied men']?.shown,
+    `${JSON.stringify(duskBell)}; ${leviedRow(duskRows)}`,
+  );
+  session.check(
+    `at ${await at(page)} the Stockpiles panel counts the ${simAt.dusk.spears} spears src/sim puts in the hut`,
+    duskRows['Spears in huts']?.value === String(simAt.dusk.spears),
+    `Spears in huts ${duskRows['Spears in huts']?.value}`,
+  );
+  for (const layout of await bellLayout(BELL.ring)) {
+    session.check(`at ${layout.size.width}x${layout.size.height} the bell, named Ring the bell, shows inside the page, clear of the clock, the Stockpiles panel, the toolbar, the status line, the camera hint, the news, and the readiness reading`, layout.ok, layout.detail);
+  }
+
+  await session.reach(page, LEVY_STOPS.bell);
+  await session.still(page);
+  const alarmLine = `Day 7, ${sim.alarm.minute.slice(-5)}. A shambler comes from the ${sim.alarm.side}.`;
+  const alarmNews = await newsLines();
+  session.check('the alarm of the first stray sounds in the news before the bell', alarmNews.includes(alarmLine), `${alarmNews.join(' | ') || 'no lines'}; wanted ${alarmLine}`);
+  const exemptBefore = await click(page, settlerAt('bell', LEVY_MEN.exempt));
+  const clipFrom = play.since();
+  await page.keyboard.press('KeyV');
+  await bell(BELL.dismiss).waitFor({ timeout: 15_000 }).catch(() => {});
+  await session.still(page);
+  const bellNews = await newsLines();
+  const rungBell = await bellReads();
+  const calledWords = `The bell rang, ${leviedAt('fetching').length} men called to the camp.`;
+  const calledLine = bellNews.find((line) => line.endsWith(` ${calledWords}`));
+  session.check(`at ${await at(page)} V rings the bell: the news reads "${calledWords}"`, Boolean(calledLine), `${bellNews.join(' | ') || 'no lines'}`);
+  session.check(
+    `the news dates the bell's line ${LEVY_STOPS.bell.time}, the minute the clock reads when V is pressed`,
+    calledLine?.startsWith(`Day 7, ${LEVY_STOPS.bell.time}. `),
+    `the line reads "${calledLine ?? 'nothing'}"`,
+  );
+  session.check(
+    'while the levy stands the bell reads Dismiss, is named Dismiss the levy, and is pressed',
+    rungBell.name === BELL.dismiss.name && rungBell.face === BELL.dismiss.face && rungBell.pressed === 'true',
+    JSON.stringify(rungBell),
+  );
+  const exemptAfter = await reads(page);
+  session.check(
+    `the bell leaves the exempt farm's man ${LEVY_MEN.exempt} at the camp, not levied, a farmer still`,
+    exemptBefore?.title === LEVY_MEN.exempt && exemptAfter?.title === LEVY_MEN.exempt && exemptAfter.rows.Job === 'Farmer' && !/^Levied/.test(exemptAfter.rows.Doing ?? '') && exemptAfter.rows.Doing === exemptBefore.rows.Doing && !person('fetching', LEVY_MEN.exempt).levied,
+    `before "${text(exemptBefore)}"; after "${text(exemptAfter)}"; src/sim levied: ${leviedAt('fetching').map(({ name }) => name).join(', ')}`,
+  );
+  const bellRows = await stockpiles();
+  session.check(
+    `while the levy stands the Stockpiles panel shows its Levied men row with the ${leviedAt('fetching').length} men src/sim calls`,
+    bellRows['Levied men']?.shown && bellRows['Levied men'].value === String(leviedAt('fetching').length),
+    leviedRow(bellRows),
+  );
+  const farmLevy = await clickTitled(spots.farmRoofs, 'Farm');
+  const farmButton = await levyButton();
+  await session.screenshot(page, 'levy-exempt-farm');
+  session.check(
+    "with the levy standing the exempt farm's panel reads Exempt and still names its farmers, with the button Call",
+    farmLevy?.title === 'Farm' && farmLevy.rows.Levy === 'Exempt' && (farmLevy.rows.Farmers ?? '').includes(LEVY_MEN.exempt) && farmButton?.face === 'Call',
+    `the panel reads "${text(farmLevy)}"; its button reads ${JSON.stringify(farmButton)}`,
+  );
+  const hutLevy = await clickTitled(spots.hutRoofs, "Spearmaker's hut");
+  session.check(
+    `with the levy standing the hut's panel counts its levied spearmaker, ${LEVY_MEN.spearmaker}, who keeps his place`,
+    hutLevy?.rows?.Levy === '1 levied' && hutLevy.rows.Spearmaker === LEVY_MEN.spearmaker && hutLevy.rows.Places === '1 of 1',
+    `the panel reads "${text(hutLevy)}"`,
+  );
+  await unselect();
+  for (const layout of await bellLayout(BELL.dismiss)) {
+    session.check(`at ${layout.size.width}x${layout.size.height} the bell, named Dismiss the levy, shows inside the page, clear of the clock, the Stockpiles panel with its Levied men row, the toolbar, the status line, the camera hint, the news, and the readiness reading`, layout.ok, layout.detail);
+  }
+
+  const follow = async (stop, words, carries, also = () => true) => {
+    await session.reach(page, LEVY_STOPS[stop]);
+    await session.still(page);
+    const read = await reads(page);
+    const man = person(stop, LEVY_MEN.followed);
+    return { read, ok: read?.title === LEVY_MEN.followed && read.rows.Doing === words && read.rows.Carries === carries && man.levied && also(man), man };
+  };
+  await session.reach(page, LEVY_STOPS.fetching);
+  await session.still(page);
+  const fetching = await click(page, settlerAt('fetching', LEVY_MEN.followed));
+  const followedJob = fetching?.rows?.Job;
+  session.check(
+    `at ${await at(page)} a click on ${LEVY_MEN.followed} on his way to the hut reads ${LEVY_WORDS.arming}, carrying nothing`,
+    fetching?.title === LEVY_MEN.followed && fetching.rows.Doing === LEVY_WORDS.arming && fetching.rows.Carries === 'Nothing' && person('fetching', LEVY_MEN.followed).arming,
+    `the panel reads "${text(fetching)}"`,
+  );
+  const armed = await follow('armed', LEVY_WORDS.marching, 'A spear', (man) => man.spear && man.state === 'Marching');
+  const armedRows = await stockpiles();
+  session.check(
+    `at ${await at(page)} ${LEVY_MEN.followed} has taken a spear and walks to the camp: ${LEVY_WORDS.marching}, Carries A spear`,
+    armed.ok,
+    `the panel reads "${text(armed.read)}"`,
+  );
+  session.check(
+    `by ${await at(page)} every levied man holds a spear from the hut, and the Stockpiles panel counts the ${simAt.armed.spears} left`,
+    leviedAt('armed').every((man) => man.spear) && armedRows['Spears in huts']?.value === String(simAt.armed.spears) && simAt.dusk.spears - simAt.armed.spears === leviedAt('armed').length,
+    `src/sim: ${leviedAt('armed').map((man) => `${man.name} ${man.spear ? 'with' : 'without'} a spear`).join(', ')}; Spears in huts ${armedRows['Spears in huts']?.value}, ${simAt.dusk.spears} at the dusk`,
+  );
+  const gathered = await follow('gathered', LEVY_WORDS.standing, 'A spear', (man) => man.state === 'Standing');
+  await session.screenshot(page, 'levy-gathered');
+  session.check(
+    `at ${await at(page)} the levy has gathered at the camp: ${LEVY_MEN.followed}'s panel reads ${LEVY_WORDS.standing}, and in src/sim every levied man stands on the camp's ground`,
+    gathered.ok && leviedAt('gathered').every((man) => man.state === 'Standing' && man.fromCamp <= sim.campGround),
+    `the panel reads "${text(gathered.read)}"; src/sim: ${leviedAt('gathered').map((man) => `${man.name} ${man.state} ${man.fromCamp.toFixed(1)} tiles from the center`).join(', ')}`,
+  );
+  const fighting = await follow('fighting', LEVY_WORDS.fighting, 'A spear', (man) => man.state === 'Fighting');
+  const [shamblerFighting] = simAt.fighting.shamblers;
+  session.check(
+    `at ${await at(page)} the levy walks out to fight the stray within ${sim.levyGround} tiles of the camp: ${LEVY_WORDS.fighting}`,
+    fighting.ok && leviedAt('fighting').every((man) => man.state === 'Fighting') && shamblerFighting?.fromCamp <= sim.levyGround,
+    `the panel reads "${text(fighting.read)}"; src/sim puts the stray ${shamblerFighting?.fromCamp.toFixed(1)} tiles from the center`,
+  );
+  const wounded = await follow('wounded', LEVY_WORDS.fighting, 'A spear', (man) => man.health < 10);
+  await session.screenshot(page, 'levy-levied-panel');
+  session.check(
+    `at ${await at(page)} the levied man's panel reads him fighting, wounded, with his spear`,
+    wounded.ok && wounded.read.rows.Health === `${wounded.man.health} of 10, wounded`,
+    `the panel reads "${text(wounded.read)}"`,
+  );
+  for (const size of READY_SIZES) {
+    await page.setViewportSize(size);
+    await session.settle(page);
+    const [longest] = await measurePanels(page, ['villager']);
+    const rows = await stockpiles();
+    const stockpilesBox = (await uiBoxes(page)).stockpiles;
+    session.check(
+      `at ${size.width}x${size.height}, with the levy standing and its Levied men row shown, the settler panel with every row at its longest reading stays clear of the Stockpiles panel and shows every row`,
+      Boolean(stockpilesBox) && rows['Levied men']?.shown && longest.box.y >= stockpilesBox.y + stockpilesBox.height && showsEveryRow(longest),
+      `the panel of ${longest.rows} rows would be ${longest.box.width.toFixed(0)}x${longest.box.height.toFixed(0)} from y ${longest.box.y.toFixed(0)}, its rows taking ${longest.holds} of ${longest.shown} px; the Stockpiles panel ${describe(stockpilesBox)} ends at y ${stockpilesBox ? (stockpilesBox.y + stockpilesBox.height).toFixed(0) : 'missing'}; ${leviedRow(rows)}; Doing "${longest.chosen.Doing}", Carries "${longest.chosen.Carries}"`,
+    );
+  }
+  await page.setViewportSize(CLIP);
+  await session.settle(page);
+  await session.still(page);
+  const [shambler] = simAt.wounded.shamblers;
+  const struck = await click(page, unitAim(LEVY_VIEW, shambler.x, shambler.y, STRAY_MIDDLE));
+  session.check(
+    `at ${await at(page)} a click on the stray among the spears reads it attacking, its health down to ${shambler.health} of 15`,
+    struck?.title === 'Shambler' && struck.rows.Doing === 'Attacking a settler' && struck.rows.Health === `${shambler.health} of 15`,
+    `the panel reads "${text(struck)}"`,
+  );
+
+  await session.reach(page, LEVY_STOPS.killed);
+  await session.still(page);
+  const killed = await reads(page);
+  const killedNews = await newsLines();
+  const killedRows = await stockpiles();
+  await session.screenshot(page, 'levy-stockpiles');
+  const clipTo = play.since();
+  session.check(
+    `at ${await at(page)}, before the dawn, the levy has killed the stray: its panel closes, nobody is killed, and in src/sim it fell at ${stray.fell.minute.slice(-5)} at night with ${stray.fell.health} health left before the last blow, ${stray.fell.fromCamp.toFixed(1)} tiles from the camp`,
+    killed === null && simAt.killed.shamblers.length === 0 && !killedNews.some((line) => line.includes('killed')) && stray.fell.atNight && stray.fell.struck,
+    `the panel reads "${text(killed)}"; news: ${killedNews.join(' | ') || 'no lines'}`,
+  );
+  session.check(
+    'the Stockpiles panel still counts the levied men while the levy stands through the night',
+    killedRows['Levied men']?.shown && killedRows['Levied men'].value === String(leviedAt('killed').length),
+    leviedRow(killedRows),
+  );
+
+  await session.reach(page, LEVY_STOPS.dawn);
+  await session.still(page);
+  const toWork = await click(page, settlerAt('dawn', LEVY_MEN.exempt));
+  session.check(
+    `at the dawn, ${await at(page)}, the exempt farm's man ${LEVY_MEN.exempt} sets out for the field while the levy stands`,
+    toWork?.title === LEVY_MEN.exempt && toWork.rows.Job === 'Farmer' && !/^(Levied|Idle|Resting)/.test(toWork.rows.Doing ?? '') && person('dawn', LEVY_MEN.exempt).task !== null && !person('dawn', LEVY_MEN.exempt).levied,
+    `the panel reads "${text(toWork)}"`,
+  );
+  const dawnBell = await bellReads();
+  session.check(
+    `at the dawn, ${await at(page)}, the levy still stands at the camp: the bell reads Dismiss, and in src/sim every levied man stands on the camp's ground`,
+    dawnBell.name === BELL.dismiss.name && leviedAt('dawn').length === men.length && leviedAt('dawn').every((man) => man.state === 'Standing' && man.fromCamp <= sim.campGround),
+    `${JSON.stringify(dawnBell)}; src/sim: ${leviedAt('dawn').map((man) => `${man.name} ${man.state} ${man.fromCamp.toFixed(1)}`).join(', ')}`,
+  );
+
+  await session.reach(page, LEVY_STOPS.dismissed);
+  await session.still(page);
+  const working = await reads(page);
+  const workingRows = await stockpiles();
+  session.check(
+    `at ${await at(page)}, with the levy standing, the exempt farm's man ${LEVY_MEN.exempt}, still selected, is at work in the field, not levied`,
+    working?.title === LEVY_MEN.exempt && working.rows.Job === 'Farmer' && !/^(Levied|Idle)/.test(working.rows.Doing ?? '') && person('dismissed', LEVY_MEN.exempt).state === 'Working' && workingRows['Levied men']?.shown,
+    `the panel reads "${text(working)}"; ${leviedRow(workingRows)}`,
+  );
+  await bell(BELL.dismiss).click();
+  await bell(BELL.ring).waitFor({ timeout: 15_000 }).catch(() => {});
+  await session.still(page);
+  const dismissNews = await newsLines();
+  const dismissedBell = await bellReads();
+  const dismissedRows = await stockpiles();
+  const dismissLine = dismissNews.find((line) => line.endsWith(' The levy is dismissed.'));
+  session.check(
+    `at ${await at(page)} a click on the bell dismisses the levy: the news reads "The levy is dismissed.", the bell reads Bell again, named Ring the bell, not pressed, and the Levied men row is hidden`,
+    Boolean(dismissLine) && dismissedBell.name === BELL.ring.name && dismissedBell.face === BELL.ring.face && dismissedBell.pressed === 'false' && !dismissedRows['Levied men']?.shown,
+    `${dismissNews.join(' | ') || 'no lines'}; ${JSON.stringify(dismissedBell)}; ${leviedRow(dismissedRows)}`,
+  );
+  session.check(
+    `the news dates the dismissal's line ${LEVY_STOPS.dismissed.time}, the minute the clock reads when the bell is clicked`,
+    dismissLine?.startsWith(`Day 8, ${LEVY_STOPS.dismissed.time}. `),
+    `the line reads "${dismissLine ?? 'nothing'}"`,
+  );
+
+  await session.reach(page, LEVY_STOPS.back);
+  await session.still(page);
+  await unselect();
+  const spearmaker = await click(page, settlerAt('back', LEVY_MEN.spearmaker));
+  session.check(
+    `at ${await at(page)} ${LEVY_MEN.spearmaker} is back at his place, Job Spearmaker, no longer levied, with his spear`,
+    spearmaker?.title === LEVY_MEN.spearmaker && spearmaker.rows.Job === 'Spearmaker' && SPEARMAKER_DOING.test(spearmaker.rows.Doing ?? '') && spearmaker.rows.Carries === 'A spear' && simAt.back.settlers.every((settler) => !settler.levied),
+    `the panel reads "${text(spearmaker)}"`,
+  );
+  await session.reach(page, LEVY_STOPS.carrying);
+  await session.still(page);
+  await unselect();
+  const carrying = await click(page, settlerAt('carrying', LEVY_MEN.followed));
+  const carried = person('carrying', LEVY_MEN.followed);
+  session.check(
+    `at ${await at(page)} ${LEVY_MEN.followed} works as he did before the bell, Job ${followedJob}, and carries food with his spear`,
+    carrying?.title === LEVY_MEN.followed && carrying.rows.Job === followedJob && !/^Levied/.test(carrying.rows.Doing ?? '') && carrying.rows.Carries === '1 food, spear' && carried.spear && carried.carried === 3,
+    `the panel reads "${text(carrying)}"`,
+  );
+  await session.finishClips(play.context, page, [{ label: 'levy-night', from: clipFrom, to: clipTo, ...LEVY_CLIP }]);
   session.check('no page errors', play.errors.length === 0, play.errors.join(' | ') || 'none');
 };
 
