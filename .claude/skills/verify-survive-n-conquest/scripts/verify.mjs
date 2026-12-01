@@ -3575,6 +3575,7 @@ const panelReadings = ({ name, woman, man, mostSettlers, mostBuilders, words, bo
     lodge: workplace('Hunters', 2),
     woodshed: workplace('Woodcutter', 1, { Firewood: ['40 of 40'] }),
     tailor: workplace('Tailor', 1, { Clothing: ['8 of 8'] }),
+    spearmaker: workplace('Spearmaker', 1, { Spears: ['12 of 12'] }),
     farm: workplace('Farmers', 2, { Doing: farmersDoing }),
     barn: { rows: { Food: ['120 of 120'] } },
     camp: {
