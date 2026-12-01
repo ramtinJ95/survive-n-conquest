@@ -352,6 +352,8 @@ export interface Options {
   readonly farmsFrom?: number;
   /** Reads the state after every step. */
   readonly watch?: (sim: Sim) => void;
+  /** Orders given at a tick, before its step, after the year's own. */
+  readonly extra?: readonly { readonly at: number; readonly label: string; readonly give: (sim: Sim) => Command[] }[];
 }
 
 /** Counts each household at this dawn by the reason it will not have a child. It reads the state right before `bearChildren`. */
@@ -446,7 +448,7 @@ function morning(sim: Sim, r: Reading): string {
 const CAUSE_WORDS: Record<number, string> = { [Cause.Hunger]: 'starved', [Cause.Cold]: 'froze', [Cause.OldAge]: 'died of old age', [Cause.Shambler]: 'killed by a shambler' };
 
 /** Plays year 1's orders, then the rule from year 2 at `hour`, for `ticks` ticks or until nobody lives. */
-export function play({ hour, ticks, birthsOffFrom, log: logging = false, farmsFrom, watch }: Options): Run {
+export function play({ hour, ticks, birthsOffFrom, log: logging = false, farmsFrom, watch, extra = [] }: Options): Run {
   const sim = createSim(generateMap(SEED), SETTLERS);
   const ruleTick = (hour - 8) * TICKS_PER_HOUR;
   const pending = ordersOf(NEAR_HOUSES_LATE_SHED);
@@ -478,6 +480,7 @@ export function play({ hour, ticks, birthsOffFrom, log: logging = false, farmsFr
         if (!order.when.ready(sim)) i++;
         else give(pending.splice(i, 1)[0]!.give(sim), `${order.label}: `);
       }
+      for (const order of extra) if (order.at === sim.tick) give(order.give(sim), `${order.label}: `);
       const { year } = dateAt(sim.tick);
       const ruleNow = (sim.tick - ruleTick) % TICKS_PER_DAY === 0;
       const firstMorning = year === 1 ? sim.tick === 0 : ruleNow && dayIndexAt(sim.tick) % DAYS_PER_YEAR === 0;

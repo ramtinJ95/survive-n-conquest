@@ -1,7 +1,7 @@
 import { type BufferGeometry, DynamicDrawUsage, Group, InstancedMesh, type Material, Matrix4, Object3D, Vector3 } from 'three';
 import { Good, STACK_LIMIT, type Unit } from '../sim/goods';
 import { heightAt, type TileMap } from '../sim/map';
-import { type Shapes, clothingShape, firewoodShape, foodShape, hideShape, shapeMaterial } from './shapes';
+import { type Shapes, clothingShape, firewoodShape, foodShape, hideShape, shapeMaterial, spearShape } from './shapes';
 
 const FIRST_BLOCKS = 256;
 /** A unit rests this share of its own height above the unit under it, so a stack settles a little. */
@@ -57,7 +57,7 @@ const placeStones = (size: Vector3) => (unit: number, pose: Object3D) => {
 };
 
 /**
- * Draws the goods on the ground: up to 8 logs, stones, sacks of food, bundles of firewood, hides, or pieces of clothing on a tile, one
+ * Draws the goods on the ground: up to 8 logs, stones, sacks of food, bundles of firewood, hides, pieces of clothing, or spears on a tile, one
  * instance each. Each tile that holds goods owns a block of 8 instances of its
  * good's mesh, and `refresh` rewrites that block from the map's stack. A mesh
  * that runs out of blocks is replaced by one twice its size inside `group`.
@@ -71,6 +71,7 @@ export function createGoods(map: TileMap, shapes: Shapes) {
     [Good.Firewood]: createPile('firewood', firewoodShape(), placeFood),
     [Good.Hide]: createPile('hides', hideShape(), placeStones),
     [Good.Clothing]: createPile('clothing', clothingShape(), placeStones),
+    [Good.Spear]: createPile('spears', spearShape(), placeStones),
   };
   const group = new Group();
   group.name = 'goods';

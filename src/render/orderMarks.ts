@@ -47,6 +47,7 @@ export const ORDER_COLORS = {
   woodshed: SITE,
   tailor: SITE,
   farm: SITE,
+  spearmaker: SITE,
   field: '#ffe14d',
   cancel: '#ff4d8d',
   fits: '#7dff8a',

@@ -28,6 +28,7 @@ export const MEALS_PER_DAY = 1;
 export const BARN_FOOD_LIMIT = 120;
 export const WOODSHED_FIREWOOD_LIMIT = 40;
 export const TAILOR_CLOTHING_LIMIT = 8;
+export const SPEARMAKER_SPEAR_LIMIT = 12;
 
 /**
  * The places under a roof that hold goods, by good at index `good - 1` and
@@ -106,6 +107,7 @@ const BUILDING_STORES: Readonly<Record<Building, StoreRow>> = {
   [Building.Woodshed]: { kind: StoreKind.Workshop, limits: { [Good.Firewood]: WOODSHED_FIREWOOD_LIMIT }, fire: 0 },
   [Building.Tailor]: { kind: StoreKind.Workshop, limits: { [Good.Clothing]: TAILOR_CLOTHING_LIMIT }, fire: 0 },
   [Building.Farm]: NO_STORE,
+  [Building.Spearmaker]: { kind: StoreKind.Workshop, limits: { [Good.Spear]: SPEARMAKER_SPEAR_LIMIT }, fire: 0 },
 };
 
 /** The one place that says what each store is. Anything that is no store holds nothing. */

@@ -33,3 +33,10 @@
   font-weight: 600;
   text-align: right;
 }
+
+/* At 960 by 540 the tallest selection panel, a wounded settler's, starts at 231 px, and the Spears in huts row would push this panel past it. */
+@media (max-height: 560px) {
+  .stockpiles {
+    line-height: 1.25;
+  }
+}

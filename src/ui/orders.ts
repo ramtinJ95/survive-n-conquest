@@ -118,6 +118,16 @@ export const TOOLS: readonly Tool[] = [
     icon: '<path d="M8 4 4 7.5l2 3 2-1.2V20h8V9.3l2 1.2 2-3L16 4"/><path d="M10 4a2 2 0 0 0 4 0"/>',
   },
   {
+    id: 'spearmaker',
+    building: Building.Spearmaker,
+    label: "Spearmaker's hut",
+    face: 'Spears',
+    codes: ['KeyJ'],
+    key: 'J',
+    hint: "Click to place a spearmaker's hut on 2 by 2 tiles of open, level ground. Its spearmaker makes spears from logs.",
+    icon: '<path d="M5 19 15.5 8.5"/><path d="m15.5 8.5 1-3 3-1-1 3z"/><path d="M19 19 8.5 8.5"/><path d="m8.5 8.5-1-3-3-1 1 3z"/>',
+  },
+  {
     id: 'field',
     label: 'Field',
     codes: ['KeyI'],
@@ -251,6 +261,7 @@ const DONE: Readonly<Record<OrderOutcome['order'], (tiles: number) => string>> =
   woodshed: () => `${BUILDING_WORDS[Building.Woodshed].title} site placed.`,
   tailor: () => `${BUILDING_WORDS[Building.Tailor].title} site placed.`,
   farm: () => `${BUILDING_WORDS[Building.Farm].title} site placed.`,
+  spearmaker: () => `${BUILDING_WORDS[Building.Spearmaker].title} site placed.`,
   field: (tiles) => `${plural(tiles, 'tile joins', 'tiles join')} the field.`,
   cancel: (tiles) => `Orders removed from ${plural(tiles, 'tile', 'tiles')}.`,
 };

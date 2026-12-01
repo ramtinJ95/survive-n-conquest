@@ -3575,6 +3575,7 @@ const panelReadings = ({ name, woman, man, mostSettlers, mostBuilders, words, bo
     lodge: workplace('Hunters', 2),
     woodshed: workplace('Woodcutter', 1, { Firewood: ['40 of 40'] }),
     tailor: workplace('Tailor', 1, { Clothing: ['8 of 8'] }),
+    spearmaker: workplace('Spearmaker', 1, { Spears: ['12 of 12'] }),
     farm: workplace('Farmers', 2, { Doing: farmersDoing }),
     barn: { rows: { Food: ['120 of 120'] } },
     camp: {
@@ -6190,7 +6191,7 @@ const NO_LOG = 'Idle, no log in a stockpile within 30 tiles of the woodshed';
 const WOODCUTTER_DOING = new RegExp(
   `^(${[FETCHING_LOG, CARRYING_LOG, 'Walking to the woodshed to split a log', SPLITTING_LOG, 'Looking for a log', NO_LOG, 'Idle, the woodshed is full', 'Idle, the building sites need the logs', 'Idle, no log carried to a stockpile yet'].join('|')})$`,
 );
-const TOOLBAR_TOOLS = ['Chop', 'Quarry', 'Stockpile', 'House', "Forager's hut", 'Barn', "Hunter's lodge", 'Woodshed', "Tailor's hut", 'Field', 'Farm', 'Cancel'];
+const TOOLBAR_TOOLS = ['Chop', 'Quarry', 'Stockpile', 'House', "Forager's hut", 'Barn', "Hunter's lodge", 'Woodshed', "Tailor's hut", "Spearmaker's hut", 'Field', 'Farm', 'Cancel'];
 
 SCENARIOS.firewood = async (session) => {
   const { said } = siteDriver(session);
@@ -6510,6 +6511,302 @@ SCENARIOS.firewood = async (session) => {
   await page.keyboard.press('Escape');
 
   await session.finishClips(play.context, page, [{ label: 'firewood-split', from: followFrom, to: followTo, ...FIREWOOD_CLIP }]);
+  session.check('no page errors', play.errors.length === 0, play.errors.join(' | ') || 'none');
+};
+
+/**
+ * The `spears` scenario plays a spearmaker's hut on seed 7 through the page, on the `firewood` scenario's ground: the
+ * same five chopped trees, the same stockpile in front of the camp, and the hut on the shed's tile (136, 127), from the
+ * same view. Of the 10 logs, 6 build the hut and its spearmaker makes 4 spears of the other 4, then stops for lack of
+ * logs. A Chop drag over the six trees on (138, 129) to (142, 133) gives it 12 more logs, of which it takes 8 and stops
+ * full at 12 spears. Three more trees, (138, 135), (139, 137), and (143, 137), and the 4 logs left build a woodshed on
+ * (133, 125) beside it, for the look of the two by day and at midnight. No stray comes out before the night of day 4,
+ * and the page ends at the midnight that opens day 4, so it keeps the strays of a player's game. `scripts/aim.ts` found
+ * the new spots: `bun .claude/skills/verify-survive-n-conquest/scripts/aim.ts 7
+ * '{"wheel":-1100,"turn":{"x":424,"y":20},"target":[132.5,126.5]}'
+ * '[[138,129],[142,133],[138,135],[139,137],[143,137],[133,125],[134,126,0.8]]'`. In `src/sim` with the orders at the
+ * first tick the hut stood at 11:31, held its first spear at 13:18 and its 4th at 18:33, stopped for lack of logs at
+ * 18:34, was full at 07:31 on day 3, and the woodshed stood at 12:42 on day 3.
+ */
+const SPEARS_SPOTS = {
+  more: [{ x: 553, y: 153 }, { x: 636, y: 92 }],
+  last: [{ x: 699, y: 156 }, { x: 741, y: 141 }, { x: 717, y: 89 }],
+  shed: { x: 452, y: 252 },
+  shedRoof: [{ x: 480, y: 211 }, { x: 480, y: 228 }],
+};
+const SPEARS_FINISHED = { after: { day: 1, time: '11:00' }, before: { day: 1, time: '13:30' } };
+/** Game minutes between the stops that read the hut's panel while it makes its first spears, and while it fills. */
+const SPEARS_STEP = { work: 6, fill: 15 };
+const SPEARS_UNTIL = { noLogs: { day: 1, time: '19:05' }, full: { day: 3, time: '12:00' }, shed: { day: 3, time: '16:00' } };
+const SPEARS_LOOK = { day: { day: 3, time: '14:00' }, midnight: { day: 4, time: '00:00' } };
+const SPEARS_LIMIT = 12;
+const MAKING_SPEAR = 'Making a spear';
+const NO_LOG_FOR_SPEARS = "Idle, no log in a stockpile within 30 tiles of the spearmaker's hut";
+const SPEARS_FULL = "Idle, the spearmaker's hut is full";
+const SPEARMAKER_DOING = new RegExp(
+  `^(${['Walking to a stockpile for a log', "Carrying a log to the spearmaker's hut", "Walking to the spearmaker's hut to make a spear", MAKING_SPEAR, 'Looking for a log', NO_LOG_FOR_SPEARS, SPEARS_FULL, 'Idle, the building sites need the logs', 'Idle, no log carried to a stockpile yet'].join('|')})$`,
+);
+const SPEARS_CLIP = { crop: { x: 0, y: 0, width: 760, height: 490 }, width: 560, colors: 32, decimate: true, frames: 60 };
+
+SCENARIOS.spears = async (session) => {
+  const { said } = siteDriver(session);
+  const { reads, text, uiBoxes, click, apart } = selectionDriver(session);
+  const at = async (page) => clockText(await session.gameMinutes(page));
+  const disjoint = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+  const describe = (box) => (box ? `${box.x.toFixed(0)},${box.y.toFixed(0)} ${box.width.toFixed(0)}x${box.height.toFixed(0)}` : 'missing');
+  const stockpiles = async (page) =>
+    page.getByRole('status', { name: 'Stockpiles' }).evaluate((node) => {
+      const rows = {};
+      for (const name of node.querySelectorAll('dt')) rows[name.textContent.trim()] = name.nextElementSibling?.textContent.trim() ?? '';
+      return { logs: Number(rows.Logs), spears: Number(rows['Spears in huts']), withJob: Number(rows['Settlers with a job']) };
+    });
+  const spearsOf = (read) => Number(/^(\d+) of 12$/.exec(read?.rows?.Spears ?? '')?.[1] ?? NaN);
+
+  const play = await session.open(CLIP, { record: true, search: FIREWOOD_SEARCH, clock: 'paused' });
+  const { page } = play;
+  const away = async () => {
+    const toolbar = await page.getByRole('toolbar', { name: 'Orders' }).boundingBox();
+    await page.mouse.move(toolbar.x + toolbar.width / 2, toolbar.y + 2);
+  };
+  const clickTitled = async (spots, title) => {
+    let read = null;
+    for (const spot of spots) {
+      read = await click(page, spot);
+      if (read?.title === title) break;
+    }
+    return read;
+  };
+  const clickHut = () => clickTitled(FIREWOOD_SPOTS.roof, "Spearmaker's hut");
+  const chopClicks = async (spots) => {
+    await page.keyboard.press('KeyC');
+    const lines = [];
+    for (const spot of spots) {
+      await page.mouse.move(spot.x, spot.y);
+      await page.mouse.down();
+      await page.mouse.up();
+      lines.push(await said(page, /^1 tree marked for felling/));
+      await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+      await said(page, /Drag over trees/);
+    }
+    await page.keyboard.press('Escape');
+    return lines;
+  };
+
+  await takeForageView(session, page);
+  const opening = await stockpiles(page);
+  session.check('a new game opens with no spear in the Stockpiles panel', opening.spears === 0, `at ${await at(page)} the Stockpiles panel reads Spears in huts ${opening.spears}`);
+  const chopped = await chopClicks(FIREWOOD_SPOTS.trees);
+  session.check(
+    `a Chop click on each of the ${FIREWOOD_SPOTS.trees.length} trees marks one tree`,
+    chopped.every((line) => /^1 tree marked for felling/.test(line)),
+    chopped.map((line) => `"${line}"`).join(', '),
+  );
+  await away();
+  await page.keyboard.press('KeyP');
+  await session.drag(page, ...FIREWOOD_SPOTS.stockpile);
+  const piled = await said(page, /tiles? joins? the stockpile zone/);
+  session.check('a Stockpile drag adds the 4 tiles in front of the camp', /^4 tiles join the stockpile zone/.test(piled), `the status line reads "${piled}"`);
+  await away();
+  await page.keyboard.press('KeyJ');
+  const hutTool = page.getByRole('button', { name: "Spearmaker's hut", exact: true, pressed: true });
+  const toolPressed = await hutTool.count();
+  const face = toolPressed === 1 ? await hutTool.locator('.order-tool-label').textContent() : null;
+  const hint = await said(page, /spearmaker's hut on 2 by 2 tiles/);
+  await page.mouse.move(FIREWOOD_SPOTS.shed.x, FIREWOOD_SPOTS.shed.y, { steps: 3 });
+  const fits = await said(page, /Click to place the spearmaker's hut site here/);
+  await page.mouse.down();
+  await page.mouse.up();
+  const placed = await said(page, /^Spearmaker's hut site placed/);
+  session.check(
+    "J picks the Spearmaker's hut tool, whose button reads Spears, which places a spearmaker's hut site with a click",
+    toolPressed === 1 && face === 'Spears' && /makes spears from logs/.test(hint) && /Click to place the spearmaker's hut site here/.test(fits) && /^Spearmaker's hut site placed/.test(placed),
+    `${toolPressed ? `the tool is pressed and its button reads "${face}"` : 'no tool is pressed'}; the status line read "${hint}", then "${fits}", then "${placed}"`,
+  );
+  await page.keyboard.press('Escape');
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  await session.still(page);
+  const label = page.getByRole('status', { name: "Spearmaker's hut site" });
+  const siteLabel = (await label.count()) === 1 ? (await label.innerText()).replace(/\s+/g, ' ') : null;
+  session.check(
+    "the spearmaker's hut site's label reads 0 of 6 logs, no stone, and waits for materials",
+    siteLabel !== null && /Logs\s*0\/6/.test(siteLabel) && !/Stone/.test(siteLabel) && /Waiting for materials/.test(siteLabel),
+    `the label reads "${siteLabel ?? 'nothing'}"`,
+  );
+  await session.screenshot(page, 'spears-site');
+
+  const finished = await session.labelGone(page, "Spearmaker's hut site", { every: FIREWOOD_STEP, until: SPEARS_FINISHED.before });
+  await session.still(page);
+  session.check(
+    `the spearmaker's hut is finished on day 1 between ${SPEARS_FINISHED.after.time} and ${SPEARS_FINISHED.before.time}`,
+    finished >= clockMinutes(SPEARS_FINISHED.after) && finished <= clockMinutes(SPEARS_FINISHED.before),
+    `the label was gone at the stop at ${clockText(finished)}`,
+  );
+  const hut = await clickHut();
+  const name = hut?.rows?.Spearmaker;
+  session.check(
+    `at ${await at(page)} the spearmaker's hut's panel says what it does, names its spearmaker with its one place filled, and reads its spears of 12 and what the spearmaker does`,
+    hut?.title === "Spearmaker's hut" &&
+      hut.note === 'Its spearmaker carries logs from the stockpiles within 30 tiles and makes 1 spear from each.' &&
+      Boolean(name) && name !== 'Nobody' && !name.includes(' and ') &&
+      hut.rows.Places === '1 of 1' && spearsOf(hut) === 0 && SPEARMAKER_DOING.test(hut.rows.Doing ?? ''),
+    `the panel reads "${text(hut)}"`,
+  );
+  const hired = await stockpiles(page);
+  session.check('the Stockpiles panel counts 1 settler with a job, the spearmaker', hired.withJob === 1, `${hired.withJob} with a job`);
+
+  const followFrom = play.since();
+  const stops = [];
+  let atWork = null;
+  const watch = async () => {
+    const read = await reads(page);
+    const totals = await stockpiles(page);
+    const stop = { at: await at(page), spears: spearsOf(read), shown: totals.spears, doing: read?.rows?.Doing ?? 'no panel' };
+    stops.push(stop);
+    if (!atWork && stop.doing === MAKING_SPEAR) {
+      await session.still(page);
+      await session.screenshot(page, 'spears-at-work');
+      atWork = { ...stop, read };
+    }
+    return stop.doing === NO_LOG_FOR_SPEARS && stop;
+  };
+  const noLogs = await session.runUntil(page, watch, { every: SPEARS_STEP.work, until: SPEARS_UNTIL.noLogs });
+  const followTo = play.since();
+  const counts = stops.map((stop) => stop.spears);
+  const rises = counts.every((count, index) => index === 0 || count === counts[index - 1] || count === counts[index - 1] + 1);
+  session.check(
+    `at ${atWork?.at ?? 'no stop'} the hut's panel reads its spearmaker making a spear`,
+    atWork?.read?.title === "Spearmaker's hut" && atWork.read.rows.Spearmaker === name && atWork.doing === MAKING_SPEAR,
+    `the panel reads "${text(atWork?.read)}"`,
+  );
+  session.check(
+    "the hut's Spears row rises one spear at a time from 0 to 4, and the Stockpiles panel's Spears in huts row reads the same at every paused stop",
+    counts[0] === 0 && counts.at(-1) === 4 && rises && stops.every((stop) => stop.shown === stop.spears),
+    stops
+      .filter((stop, index) => index === 0 || stop.spears !== stops[index - 1].spears || stop.doing !== stops[index - 1].doing)
+      .map((stop) => `${stop.at} ${stop.spears} of 12, panel ${stop.shown}, "${stop.doing}"`)
+      .join('; '),
+  );
+  const seen = new Set(stops.map((stop) => stop.doing));
+  session.check(
+    'the hut\'s Doing row follows its spearmaker to a stockpile for a log, carrying it to the hut, and making a spear',
+    ['Walking to a stockpile for a log', "Carrying a log to the spearmaker's hut", MAKING_SPEAR].every((doing) => seen.has(doing)) && [...seen].every((doing) => SPEARMAKER_DOING.test(doing)),
+    [...seen].map((doing) => `"${doing}"`).join(', '),
+  );
+  await session.still(page);
+  const empty = await reads(page);
+  const emptyTotals = await stockpiles(page);
+  session.check(
+    `at ${noLogs?.at ?? 'no stop'}, with no log left on the stockpile, the hut's panel holds 4 spears of 12 and says its spearmaker has no log in reach`,
+    Boolean(noLogs) && empty?.rows?.Doing === NO_LOG_FOR_SPEARS && spearsOf(empty) === 4 && emptyTotals.logs === 0 && emptyTotals.spears === 4,
+    `the panel reads "${text(empty)}"; the Stockpiles panel reads Logs ${emptyTotals.logs} and Spears in huts ${emptyTotals.spears}`,
+  );
+  await session.screenshot(page, 'spears-no-logs');
+  const hutPanel = apart(await uiBoxes(page));
+  session.check("at 960x540 the spearmaker's hut's panel keeps clear of every other panel on the page", hutPanel.ok, hutPanel.detail);
+  const whole = await page.getByRole('region', { name: 'Selection' }).evaluate((node) => ({ shown: node.clientHeight, holds: node.scrollHeight }));
+  session.check("at 960x540 the spearmaker's hut's panel shows every one of its rows", whole.holds <= whole.shown, `the panel is ${whole.shown} px tall and its rows take ${whole.holds} px`);
+
+  await away();
+  await page.keyboard.press('KeyP');
+  await said(page, /Drag over open ground/);
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  await session.still(page);
+  const toolbar = page.getByRole('toolbar', { name: 'Orders' });
+  const boxes = {
+    stockpiles: await page.getByRole('status', { name: 'Stockpiles' }).boundingBox(),
+    clock: await page.getByRole('region', { name: 'Clock' }).boundingBox(),
+    status: await page.getByRole('status', { name: 'Order' }).boundingBox(),
+    toolbar: await toolbar.boundingBox(),
+    hint: await page.getByRole('complementary', { name: 'Camera controls' }).boundingBox(),
+    selection: await page.getByRole('region', { name: 'Selection' }).boundingBox(),
+  };
+  const inside = (box) => box && box.x >= 0 && box.y >= 0 && box.x + box.width <= CLIP.width && box.y + box.height <= CLIP.height;
+  const tools = await toolbar.getByRole('button').evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { name: node.getAttribute('aria-label'), box: { x, y, width, height } };
+    }),
+  );
+  const toolsApart = tools.every(({ box }, index) => tools.every((other, place) => place === index || disjoint(box, other.box)));
+  session.check(
+    `the toolbar holds its ${TOOLBAR_TOOLS.length} tools, the Spearmaker's hut among them, each inside the page and clear of the others, of the clock, of the camera hint, and of the hut's panel, at ${CLIP.width}x${CLIP.height}`,
+    tools.map((tool) => tool.name).join() === TOOLBAR_TOOLS.join() && tools.every(({ box }) => inside(box) && disjoint(box, boxes.clock) && disjoint(box, boxes.hint) && disjoint(box, boxes.selection)) && toolsApart,
+    `${tools.map(({ name: tool, box }) => `${tool} ${describe(box)}`).join('; ')}; clock ${describe(boxes.clock)}; toolbar ${describe(boxes.toolbar)}`,
+  );
+  const others = Object.entries(boxes).filter(([part]) => part !== 'stockpiles');
+  const spearsShown = await page.getByRole('status', { name: 'Stockpiles' }).getByText('Spears in huts', { exact: true }).isVisible();
+  session.check(
+    `the Stockpiles panel, with its Spears in huts row, keeps clear of the clock, the status line, the toolbar, the camera hint, and the hut's panel at ${CLIP.width}x${CLIP.height}`,
+    inside(boxes.stockpiles) && others.every(([, box]) => box && disjoint(boxes.stockpiles, box)) && spearsShown,
+    `${Object.entries(boxes).map(([part, box]) => `${part} ${describe(box)}`).join('; ')}; the Spears in huts row is ${spearsShown ? 'shown' : 'missing'}`,
+  );
+  await session.screenshot(page, `spears-${CLIP.width}x${CLIP.height}`);
+  await page.keyboard.press('Escape');
+
+  await away();
+  await page.keyboard.press('KeyC');
+  await session.drag(page, ...SPEARS_SPOTS.more);
+  const marked = await said(page, /trees? marked for felling/);
+  session.check('a Chop drag over the trees north-east of the hut marks 6 more', /^6 trees marked for felling/.test(marked), `the status line reads "${marked}"`);
+  await page.keyboard.press('Escape');
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  await clickHut();
+  const filling = [];
+  const fill = async () => {
+    const read = await reads(page);
+    const stop = { at: await at(page), spears: spearsOf(read), shown: (await stockpiles(page)).spears, doing: read?.rows?.Doing ?? 'no panel' };
+    filling.push(stop);
+    return stop.doing === SPEARS_FULL && stop;
+  };
+  const full = await session.runUntil(page, fill, { every: SPEARS_STEP.fill, until: SPEARS_UNTIL.full });
+  await session.still(page);
+  const fullRead = await reads(page);
+  const fullTotals = await stockpiles(page);
+  const fillCounts = filling.map((stop) => stop.spears);
+  session.check(
+    `at ${full?.at ?? 'no stop'} the hut's panel holds 12 spears of 12 and says it is full, with logs still on the stockpile, and the Stockpiles panel counts the 12`,
+    Boolean(full) && spearsOf(fullRead) === SPEARS_LIMIT && fullRead.rows.Doing === SPEARS_FULL && fullTotals.logs > 0 && fullTotals.spears === SPEARS_LIMIT &&
+      fillCounts.every((count, index) => index === 0 || count >= fillCounts[index - 1]),
+    `the panel reads "${text(fullRead)}"; the Stockpiles panel reads Logs ${fullTotals.logs} and Spears in huts ${fullTotals.spears}; ` +
+      filling.filter((stop, index) => index === 0 || stop.spears !== filling[index - 1].spears).map((stop) => `${stop.at} ${stop.spears}`).join(', '),
+  );
+  await session.screenshot(page, 'spears-full');
+  await page.keyboard.press('Escape');
+
+  const lastChops = await chopClicks(SPEARS_SPOTS.last);
+  await away();
+  await page.keyboard.press('KeyK');
+  await page.mouse.move(SPEARS_SPOTS.shed.x, SPEARS_SPOTS.shed.y, { steps: 3 });
+  await page.mouse.down();
+  await page.mouse.up();
+  const shedPlaced = await said(page, /^Woodshed site placed|^Cannot build/);
+  await page.keyboard.press('Escape');
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  session.check(
+    'three more Chop clicks and a woodshed site beside the hut take the logs left',
+    lastChops.every((line) => /^1 tree marked for felling/.test(line)) && /^Woodshed site placed/.test(shedPlaced),
+    `${lastChops.map((line) => `"${line}"`).join(', ')}; then "${shedPlaced}"`,
+  );
+  const shedUp = await session.labelGone(page, 'Woodshed site', { every: 10, until: SPEARS_UNTIL.shed });
+  const look = {};
+  for (const [part, when] of Object.entries(SPEARS_LOOK)) {
+    await session.reach(page, when);
+    const hutRead = await clickHut();
+    const shedRead = await clickTitled(SPEARS_SPOTS.shedRoof, 'Woodshed');
+    await page.keyboard.press('Escape');
+    await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+    await session.still(page);
+    await session.screenshot(page, `spears-${part === 'day' ? 'by-day' : 'midnight'}`);
+    look[part] = { at: await at(page), hut: hutRead, shed: shedRead };
+  }
+  session.check(
+    `the full spearmaker's hut and the woodshed beside it stand in the view at ${SPEARS_LOOK.day.time} on day ${SPEARS_LOOK.day.day} and at the midnight that opens day ${SPEARS_LOOK.midnight.day}, each picked by a click on its roof`,
+    shedUp !== null && Object.values(look).every(({ hut: one, shed }) => one?.title === "Spearmaker's hut" && spearsOf(one) === SPEARS_LIMIT && shed?.title === 'Woodshed'),
+    `the woodshed's label was gone at ${shedUp === null ? 'no stop' : clockText(shedUp)}; ` +
+      Object.values(look).map(({ at: when, hut: one, shed }) => `at ${when} the clicks opened "${one?.title ?? 'nothing'}" with ${one?.rows?.Spears ?? 'no'} spears and "${shed?.title ?? 'nothing'}"`).join('; '),
+  );
+
+  await session.finishClips(play.context, page, [{ label: 'spears-made', from: followFrom, to: followTo, ...SPEARS_CLIP }]);
   session.check('no page errors', play.errors.length === 0, play.errors.join(' | ') || 'none');
 };
 
