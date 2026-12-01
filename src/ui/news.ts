@@ -120,7 +120,7 @@ const EVENTS: readonly NewsEvent[] = [
 /** Something that befalls the settlement as a whole between two frames, and the words that say it. */
 interface SettlementEvent {
   readonly kind: string;
-  /** True for news of a player's command, which lands on the frame's own tick, not on the step before it. */
+  /** True for news of a player's command, which lands on the frame's own tick, not on the step before it, and makes a line of its own each time. */
   readonly commanded?: boolean;
   readonly befell: (before: Seen, after: Seen) => boolean;
   /** The number the line states, read from the frame in which it befell, 0 for a line that states none, or the `Side` the alarm names. */
@@ -278,8 +278,8 @@ export function createNews(orders: Orders) {
       if (!before) return false;
       const tick = Math.max(frame.tick - 1, 0);
       let changed = false;
-      const add = (kind: string, ids: readonly number[], at = tick) => {
-        const joined = lines.findLast((line) => line.kind === kind && at - line.tick < JOIN_TICKS);
+      const add = (kind: string, ids: readonly number[], at = tick, alone = false) => {
+        const joined = alone ? undefined : lines.findLast((line) => line.kind === kind && at - line.tick < JOIN_TICKS);
         const urgent = !joined && kind === ALARM && lines.length >= MOST_LINES;
         if (urgent) {
           const showing = lines.filter((line) => line.shown);
@@ -305,7 +305,7 @@ export function createNews(orders: Orders) {
         for (let id = 0; id < frame.states.length; id++) if (befell(before, frame, id, orders)) ids.push(id);
         if (ids.length > 0) add(kind, ids);
       }
-      for (const { kind, commanded, befell } of SETTLEMENT_EVENTS) if (befell(before, frame)) add(kind, [], commanded ? frame.tick : tick);
+      for (const { kind, commanded, befell } of SETTLEMENT_EVENTS) if (befell(before, frame)) add(kind, [], commanded ? frame.tick : tick, commanded);
       return changed;
     },
     /** Drops the lines that have shown long enough, shows the waiting lines that now have room, and returns whether the shown lines changed. */

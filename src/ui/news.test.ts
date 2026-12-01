@@ -517,4 +517,12 @@ describe('the news of the levy', () => {
     });
     expect(said).toEqual(['Day 1, 08:04. The bell rang, 1 man called to the camp.']);
   });
+
+  it('makes a line of each bell, rung again soon after, so the latest line says what stands', () => {
+    const sim = createSim(mapFrom(Array.from({ length: 24 }, () => '.'.repeat(24))), { villagers: 2, monsters: 0, campFood: 100, animals: false });
+    const { said } = listen(sim, 40, () => {
+      if (sim.tick === 10 || sim.tick === 20 || sim.tick === 30) applyCommand(sim, { kind: 'ringBell' });
+    });
+    expect(said.map((line) => line.slice(14))).toEqual(['The bell rang, 1 man called to the camp.', 'The levy is dismissed.', 'The bell rang, 1 man called to the camp.']);
+  });
 });
