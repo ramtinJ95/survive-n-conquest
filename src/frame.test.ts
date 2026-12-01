@@ -59,6 +59,16 @@ describe('the frame the worker posts', () => {
     expect(sim.villagers.count).toBe(4);
   });
 
+  it("copies each settler's health and transfers it, so a wound reads after the post", () => {
+    const { sim } = settlersAndAHut();
+    sim.villagers.health[1] = 4;
+    const { frame, transfer } = frameOf(sim);
+    const posted = structuredClone(frame, { transfer });
+    expect(Array.from(posted.health)).toEqual([10, 4, 10, 10]);
+    expect(frame.health.length).toBe(0);
+    expect(sim.villagers.health[1]).toBe(4);
+  });
+
   it('copies the position, kind, and state of every row of the animal table, living or gone', () => {
     const { sim } = settlersAndAHut();
     const deer = addAnimal(sim.animals, AnimalKind.Deer, 20.5, 6.25);

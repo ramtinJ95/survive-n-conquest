@@ -26,7 +26,7 @@ Winter is days 10 to 12, and each of its 3 nights is cold. A settler's night is 
 Preconditions:
 
 - `$V doctor` passes, or you use `$V run cold`, which runs doctor itself.
-- One page opens at 960 by 540 on `?seed=7&food=200` with the settlers, recorded, and `clock: 'paused'`, at 08:00, its first tick.
+- One page opens at 960 by 540 on `?seed=7&food=200&strays=off` with the settlers, recorded, and `clock: 'paused'`, at 08:00, its first tick. With the strays, the shamblers of the nights from day 7 kill the settlers of the households at the camp before winter, and the camp's cold nights these checks count never come.
 
 - **Give the orders.** `takeForageView` takes `COLD_ORDER_VIEW`, 61 m above the point between the camp and the houses, and gives the orders there, at 08:00 with the clock paused. It presses C, M, and P and drags each pair of `COLD_ORDERS`, then presses K and H and clicks the shed and each house. `at day 1 08:00 the orders mark 35 trees, 2 rock tiles, and 9 stockpile tiles, and place a woodshed site and two house sites` reads the status line after each order, the site labels, and the clock, which has not moved. It takes `cold-orders.png`, wheels `COLD_CLOSER` in to the near view of 27 m at the same point, drags `COLD_NEAR_PAN` to move the near view's look-at point to (127, 123), and takes `cold-view.png`.
 - **Read the homes.** At 12:00 on day 4 it takes `cold-built.png` and clicks each house in `COLD_SPOTS.houses`, then the camp. `at ... both houses are finished and households 1 and 2 have moved in, one in each` needs no site label and each house's `Household` row to name its two members. `the house panels name 4 of the 8 settlers of seed 7, so the other 4 sleep at the camp` reads the names against `HUNGER_NAMES`.

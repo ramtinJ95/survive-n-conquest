@@ -50,6 +50,8 @@ describe('the news of the harvest', () => {
 describe('the news of a shambler', () => {
   it('says once a night that a shambler comes, and from which side', () => {
     const sim = createSim(mapFrom(Array.from({ length: 128 }, () => '.'.repeat(128))), { villagers: 1, monsters: 0, campFood: 100, animals: false });
+    expect(applyCommand(sim, { kind: 'place', building: Building.House, x: 64, y: 56 })).toMatchObject({ ok: true });
+    finishBuilding(sim, sim.orders.siteOf[at(sim.map, 64, 56)]!);
     const start = firstTickOf(6);
     sim.tick = start + TICKS_PER_DAY - dawnTick(seasonAt(start)) - 1;
     const { said } = listen(sim, 2 * TICKS_PER_DAY);
@@ -477,5 +479,18 @@ describe('the settlement news', () => {
         expect.stringMatching(new RegExp(`^Day 12, \\d\\d:\\d\\d\\. ${second} froze\\.$`)),
       ]),
     );
+  });
+
+  it('names the settlers a shambler killed, one or more, as it names the starved and the frozen', () => {
+    const sim = createSim(mapFrom(Array.from({ length: 24 }, () => '.'.repeat(24))), { villagers: 4, monsters: 0, campFood: 100, animals: false });
+    const name = (id: number) => nameOf(sim.villagers.sex[id] as Sex, sim.villagers.name[id]!);
+    const { said } = listen(sim, 1200, () => {
+      if (sim.tick === 100) die(sim, 0, Cause.Shambler);
+      if (sim.tick === 1000) {
+        die(sim, 1, Cause.Shambler);
+        die(sim, 2, Cause.Shambler);
+      }
+    });
+    expect(said).toEqual([`Day 1, 08:47. ${name(0)} was killed by a shambler.`, `Day 1, 15:59. ${name(1)} and ${name(2)} were killed by a shambler.`]);
   });
 });

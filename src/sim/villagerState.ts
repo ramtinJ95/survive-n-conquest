@@ -6,13 +6,27 @@
  * going in: it stands until its think tick, plans its route to a door of the
  * house, walks it, and is inside until dawn, standing on the door tile. One
  * whose household has none walks the flow field to the camp center, then out
- * to its spot, where it stays until dawn. A dead villager is on the map no more.
+ * to its spot, where it stays until dawn. While a shambler attacks on the
+ * camp's ground, an adult at the camp is fighting and anyone younger is fleeing
+ * to the far edge of the camp. A dead villager is on the map no more.
  */
-export const VillagerState = { Idle: 0, Walking: 1, Working: 2, GoingToCamp: 3, Settling: 4, Waiting: 5, GoingIn: 6, Inside: 7, Dead: 8 } as const;
+export const VillagerState = {
+  Idle: 0,
+  Walking: 1,
+  Working: 2,
+  GoingToCamp: 3,
+  Settling: 4,
+  Waiting: 5,
+  GoingIn: 6,
+  Inside: 7,
+  Dead: 8,
+  Fighting: 9,
+  Fleeing: 10,
+} as const;
 export type VillagerState = (typeof VillagerState)[keyof typeof VillagerState];
 
 /** What a villager died of. A living villager's is `None`. */
-export const Cause = { None: 0, Hunger: 1, Cold: 2, OldAge: 3 } as const;
+export const Cause = { None: 0, Hunger: 1, Cold: 2, OldAge: 3, Shambler: 4 } as const;
 export type Cause = (typeof Cause)[keyof typeof Cause];
 
 /** A villager column value for no task. Any other value is one more than the kind's index in `TASK_KINDS`. */

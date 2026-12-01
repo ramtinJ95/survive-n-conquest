@@ -9,6 +9,7 @@ import { SEASONS, TICKS_PER_DAY, dateAt, seasonIndexAt, tickOfDay, tickOfSeason 
 import { isNight } from '../sim/daylight';
 import { CAMP_RADIUS, underCamp } from '../sim/camp';
 import { CARRYING } from '../sim/carrying';
+import { VILLAGER_HEALTH } from '../sim/combat';
 import { EATING } from '../sim/eating';
 import { FieldState, type FieldTiles, SOWING, fieldState, frozenAt, sowsAt } from '../sim/fields';
 import { CUTTING, FETCHING_CROP } from '../sim/harvest';
@@ -76,6 +77,7 @@ export interface Facts {
     | 'hired'
     | 'missedMeals'
     | 'coldNights'
+    | 'health'
     | 'stockGoods'
     | 'worn'
     | 'causes'
@@ -132,7 +134,7 @@ interface Row<S> {
   readonly label: string;
   readonly read: (facts: Facts, selection: S) => string;
   /** Whether the row shows. A row without it always does. */
-  readonly shows?: (facts: Facts) => boolean;
+  readonly shows?: (facts: Facts, selection: S) => boolean;
   readonly buttons?: readonly Button<S>[];
 }
 
@@ -239,7 +241,6 @@ export interface DoingParts {
   readonly good: string;
   readonly store: string;
   readonly site: string;
-  readonly cause: string;
   readonly age: string;
 }
 
@@ -316,14 +317,18 @@ export const DOING_WORDS = {
     byHouse: 'Playing by the house',
   },
   dead: {
-    died: ({ cause, age }: Pick<DoingParts, 'cause' | 'age'>) => `Died of ${cause} at ${age}`,
-  },
+    [Cause.Hunger]: ({ age }: Pick<DoingParts, 'age'>) => `Died of hunger at ${age}`,
+    [Cause.Cold]: ({ age }: Pick<DoingParts, 'age'>) => `Died of cold at ${age}`,
+    [Cause.OldAge]: ({ age }: Pick<DoingParts, 'age'>) => `Died of old age at ${age}`,
+    [Cause.Shambler]: ({ age }: Pick<DoingParts, 'age'>) => `Killed by a shambler at ${age}`,
+  } satisfies Readonly<Record<Exclude<Cause, typeof Cause.None>, (parts: Pick<DoingParts, 'age'>) => string>>,
 } as const satisfies Readonly<Record<string, DoingWords>>;
 
 /** What a shambler does, in words, by its `MonsterState`. */
-export const SHAMBLER_WORDS: Readonly<Record<typeof MonsterState.Walking | typeof MonsterState.TurningBack, string>> = {
+export const SHAMBLER_WORDS: Readonly<Record<typeof MonsterState.Walking | typeof MonsterState.TurningBack | typeof MonsterState.Attacking, string>> = {
   [MonsterState.Walking]: 'Walking to the settlement',
   [MonsterState.TurningBack]: 'Turning back',
+  [MonsterState.Attacking]: 'Attacking a settler',
 };
 
 /** The fixed words of the panel rows outside `Doing`, by row. */
@@ -335,6 +340,7 @@ export const ROW_WORDS = {
   people: { nobody: 'Nobody' },
   doing: { nobody: 'Nobody works here' },
   count: { none: 'None' },
+  health: (health: number) => `${health} of ${VILLAGER_HEALTH}, wounded`,
 } as const;
 
 const FIELD_STATE_WORDS: Readonly<Record<FieldState, string>> = {
@@ -549,19 +555,15 @@ export const STATE_WORDS: Partial<Readonly<Record<VillagerState, string>>> = {
   [VillagerState.Settling]: 'Resting at the camp',
   [VillagerState.GoingIn]: 'Walking home',
   [VillagerState.Inside]: 'At home',
-};
-
-export const CAUSE_WORDS: Readonly<Record<Exclude<Cause, typeof Cause.None>, string>> = {
-  [Cause.Hunger]: 'hunger',
-  [Cause.Cold]: 'cold',
-  [Cause.OldAge]: 'old age',
+  [VillagerState.Fighting]: 'Fighting a shambler',
+  [VillagerState.Fleeing]: 'Keeping away from a shambler',
 };
 
 /** What a villager is doing, in words. A dead one says what it died of, and at what age. */
 function doing(facts: Facts, id: number): string {
   const { frame } = facts;
   const state = frame.states[id]! as VillagerState;
-  if (state === VillagerState.Dead) return DOING_WORDS.dead.died({ cause: CAUSE_WORDS[frame.causes[id] as Exclude<Cause, typeof Cause.None>], age: String(frame.ages[id]) });
+  if (state === VillagerState.Dead) return DOING_WORDS.dead[frame.causes[id] as Exclude<Cause, typeof Cause.None>]({ age: String(frame.ages[id]) });
   const words = STATE_WORDS[state];
   if (words) return words;
   const task = TASK_WORDS[frame.tasks[id]!];
@@ -795,6 +797,11 @@ export const PANELS: Panels = {
       },
       { label: 'Missed meals', read: (facts, { id }) => missedMeals(facts, id) },
       { label: 'Cold nights', read: (facts, { id }) => coldNights(facts, id) },
+      {
+        label: 'Health',
+        shows: ({ frame }, { id }) => frame.states[id] !== VillagerState.Dead && frame.health[id]! < VILLAGER_HEALTH,
+        read: ({ frame }, { id }) => ROW_WORDS.health(frame.health[id]!),
+      },
     ],
   },
   shambler: {
@@ -888,7 +895,7 @@ function show<K extends PanelKind>(panels: Panels, kind: K, selection: PanelSele
     kind,
     title: typeof panel.title === 'string' ? panel.title : panel.title(facts, selection),
     ...(panel.note === undefined ? {} : { note: panel.note }),
-    rows: panel.rows.filter(({ shows }) => shows?.(facts) ?? true).map(({ label, read, buttons }) => ({
+    rows: panel.rows.filter(({ shows }) => shows?.(facts, selection) ?? true).map(({ label, read, buttons }) => ({
       label,
       value: read(facts, selection),
       ...(buttons && {

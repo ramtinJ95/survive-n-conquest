@@ -19,7 +19,7 @@ import { NO_HOME } from '../sim/households';
 import { TileKind } from '../sim/map';
 import { Sex, nameOf } from '../sim/names';
 import { MAX_SITES, SiteState, applyOrder, createOrders } from '../sim/orders';
-import { type Sim, type StartingSettler, applyCommand, createSim, parseSettlers, populationFor, step } from '../sim/sim';
+import { NO_STRAYS, type Sim, type StartingSettler, applyCommand, createSim, parseSettlers, populationFor, step } from '../sim/sim';
 import { STOCKING } from '../sim/stocking';
 import { CAMP_STORE, STORES } from '../sim/stores';
 import { SUPPLYING } from '../sim/supplying';
@@ -148,6 +148,7 @@ describe("a settler's panel", () => {
         hired: Uint32Array.of(0),
         missedMeals: Uint8Array.of(0),
         coldNights: Uint8Array.of(0),
+        health: Uint8Array.of(10),
         stockGoods: Uint8Array.of(carried),
         worn: Uint8Array.of(Good.None),
         causes: Uint8Array.of(Cause.None),
@@ -755,6 +756,7 @@ function siteFacts() {
     hired: new Uint32Array(tasks.length),
     missedMeals: new Uint8Array(tasks.length),
     coldNights: new Uint8Array(tasks.length),
+    health: new Uint8Array(tasks.length).fill(10),
     stockGoods: new Uint8Array(tasks.length),
     worn: new Uint8Array(tasks.length),
     causes: new Uint8Array(tasks.length),
@@ -1136,7 +1138,7 @@ describe('the mark of a building', () => {
 
 describe("a shambler's panel", () => {
   it('reads its health and whether it walks to the settlement or turns back, and rings it where it stands', () => {
-    const sim = createSim(mapFrom(Array.from({ length: 128 }, () => '.'.repeat(128))), { villagers: 1, monsters: 0, animals: false });
+    const sim = createSim(mapFrom(Array.from({ length: 128 }, () => '.'.repeat(128))), { villagers: 0, monsters: 0, animals: false });
     const start = firstTickOf(6);
     sim.tick = start + TICKS_PER_DAY - dawnTick(seasonAt(start)) - 1;
     step(sim);
@@ -1157,6 +1159,73 @@ describe("a shambler's panel", () => {
     expect(readPanel(shambler, factsOf(sim)).rows.map(({ value }) => value)).toEqual(['Turning back', `${SHAMBLER_HEALTH - 3} of ${SHAMBLER_HEALTH}`]);
     while (sim.monsters.state[0] !== MonsterState.Gone) step(sim);
     expect(markPlace(shambler, factsOf(sim))).toBeNull();
+  });
+});
+
+describe('the panels of a fight at the camp', () => {
+  /** Settlers resting at the camp on open grass on the night of day index 4, and a shambler walking in from 7 tiles east of the camp. */
+  function campAtNight(members: readonly StartingSettler[]): Sim {
+    const sim = createSim(mapFrom(Array.from({ length: 40 }, () => '.'.repeat(40))), {
+      villagers: members.length,
+      monsters: 0,
+      animals: false,
+      campFood: 1000,
+      settlers: [{ members }],
+      strayNight: NO_STRAYS,
+    });
+    const start = firstTickOf(4);
+    sim.tick = start + TICKS_PER_DAY - dawnTick(seasonAt(start)) - 1;
+    for (let tick = 0; tick < 100; tick++) step(sim);
+    const { monsters } = sim;
+    const x = (sim.flow.goal % sim.map.size) + 7.5;
+    const y = Math.floor(sim.flow.goal / sim.map.size) + 0.5;
+    const tile = Math.floor(y) * sim.map.size + Math.floor(x);
+    monsters.state[0] = MonsterState.Walking;
+    monsters.x[0] = x;
+    monsters.y[0] = y;
+    monsters.health[0] = SHAMBLER_HEALTH;
+    monsters.home[0] = tile;
+    monsters.trail[0] = tile;
+    monsters.trailLength[0] = 1;
+    monsters.used = 1;
+    return sim;
+  }
+  const rows = (sim: Sim, selection: Selection) => Object.fromEntries(readPanel(selection, factsOf(sim)).rows.map(({ label, value }) => [label, value]));
+
+  it('reads the adults fighting the shambler, the young keeping away, and the shambler attacking', () => {
+    const sim = campAtNight([{ sex: Sex.Man, age: 30 }, { sex: Sex.Woman, age: 28 }, { sex: Sex.Man, age: 10 }]);
+    expect([settler(factsOf(sim), 0), settler(factsOf(sim), 2)]).toEqual(['Resting at the camp', 'Resting at the camp']);
+    while (!sim.monsters.campAwake) step(sim);
+    step(sim);
+    const facts = factsOf(sim);
+    expect([0, 1, 2].map((id) => settler(facts, id))).toEqual(['Fighting a shambler', 'Fighting a shambler', 'Keeping away from a shambler']);
+    expect(rows(sim, { kind: 'shambler', row: 0 }).Doing).toBe('Attacking a settler');
+  });
+
+  it("shows a settler's health only while it is wounded, and once it is dead says a shambler killed it", () => {
+    const sim = campAtNight([{ sex: Sex.Man, age: 30 }]);
+    const merek: Selection = { kind: 'villager', id: 0 };
+    expect(rows(sim, merek)).not.toHaveProperty('Health');
+    const seen: string[] = [];
+    while (sim.villagers.state[0] !== VillagerState.Dead) {
+      step(sim);
+      const health = rows(sim, merek).Health;
+      if (health !== undefined && seen.at(-1) !== health) seen.push(health);
+    }
+    expect(seen).toEqual(['8 of 10, wounded', '6 of 10, wounded', '4 of 10, wounded', '2 of 10, wounded']);
+    expect(rows(sim, merek)).not.toHaveProperty('Health');
+    expect(rows(sim, merek)).toMatchObject({ Doing: 'Killed by a shambler at 31', 'Sex and age': 'Man, 31' });
+  });
+
+  it('reads the health a wounded settler heals to at dawn', () => {
+    const sim = campAtNight([{ sex: Sex.Man, age: 30 }]);
+    sim.monsters.state[0] = MonsterState.Gone;
+    sim.villagers.health[0] = 4;
+    const merek: Selection = { kind: 'villager', id: 0 };
+    expect(rows(sim, merek).Health).toBe('4 of 10, wounded');
+    while (!isDawn(sim.tick)) step(sim);
+    step(sim);
+    expect(rows(sim, merek).Health).toBe('6 of 10, wounded');
   });
 });
 

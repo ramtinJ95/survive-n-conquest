@@ -2,7 +2,7 @@ import { TICKS_PER_SECOND } from './calendar';
 import { TileKind, type TileMap, tileAt } from './map';
 import { hash } from './noise';
 import type { Sim } from './sim';
-import { VILLAGER_ROWS, VillagerState } from './villagerState';
+import { nearestInOpen } from './grid';
 
 export const AnimalKind = { Deer: 0 } as const;
 export type AnimalKind = (typeof AnimalKind)[keyof typeof AnimalKind];
@@ -50,8 +50,6 @@ export const ANIMALS: Readonly<Record<AnimalKind, AnimalKindRule>> = {
 };
 const ANIMAL_KINDS = Object.keys(ANIMALS).length;
 
-/** The side of a cell of the villager grid, in tiles. */
-const CELL = 8;
 /** An animal that walks in starts on the map's edge and walks this many tiles inward. */
 const WALK_IN = 8;
 const PLACEMENT_TRIES = 1000;
@@ -102,11 +100,6 @@ export interface Animals {
   arrivals: number;
   /** Shots taken by hunters, which draw whether each one hits. */
   shots: number;
-  /** Cells of the villager grid along each side of the map. */
-  readonly cells: number;
-  /** Scratch for the villager grid, rebuilt each tick: the first villager in each cell, and the next in the same cell after each villager, or -1. */
-  readonly cellHead: Int32Array;
-  readonly cellNext: Int32Array;
 }
 
 /** Whether animals walk on a tile: grass or forest, never water, rock, spent rock, or a building. */
@@ -163,7 +156,6 @@ export function removeAnimal(animals: Animals, row: number): void {
  * tile of grass or forest, grazing. A row that finds no such tile stays free.
  */
 export function createAnimals(map: TileMap, wild = true): Animals {
-  const cells = Math.ceil(map.size / CELL);
   const animals: Animals = {
     kind: new Uint8Array(MAX_ANIMALS),
     state: new Uint8Array(MAX_ANIMALS),
@@ -180,9 +172,6 @@ export function createAnimals(map: TileMap, wild = true): Animals {
     living: new Uint16Array(ANIMAL_KINDS),
     arrivals: 0,
     shots: 0,
-    cells,
-    cellHead: new Int32Array(cells * cells).fill(-1),
-    cellNext: new Int32Array(VILLAGER_ROWS).fill(-1),
   };
   const tiles = map.size * map.size;
   let land = 0;
@@ -307,48 +296,6 @@ function flee(sim: Sim, row: number): void {
   graze(sim, row);
 }
 
-/** Lists every villager on the map, neither inside nor dead, in the cell of the villager grid it stands in. */
-function gridVillagers(sim: Sim): void {
-  const { animals, villagers } = sim;
-  const { cellHead, cellNext, cells } = animals;
-  cellHead.fill(-1);
-  for (let id = 0; id < villagers.count; id++) {
-    const state = villagers.state[id];
-    if (state === VillagerState.Inside || state === VillagerState.Dead) continue;
-    const cell = Math.floor(villagers.y[id]! / CELL) * cells + Math.floor(villagers.x[id]! / CELL);
-    cellNext[id] = cellHead[cell]!;
-    cellHead[cell] = id;
-  }
-}
-
-/** The villager on the map nearest the animal within `reach` tiles, read from the cells of the grid that reach covers, or -1. Equally near villagers go to the lowest id. */
-function nearestVillager(sim: Sim, row: number, reach: number): number {
-  const { animals, villagers } = sim;
-  const { cellHead, cellNext, cells } = animals;
-  const ax = animals.x[row]!;
-  const ay = animals.y[row]!;
-  const cx0 = Math.max(Math.floor((ax - reach) / CELL), 0);
-  const cx1 = Math.min(Math.floor((ax + reach) / CELL), cells - 1);
-  const cy0 = Math.max(Math.floor((ay - reach) / CELL), 0);
-  const cy1 = Math.min(Math.floor((ay + reach) / CELL), cells - 1);
-  let best = -1;
-  let bestDistance = reach * reach;
-  for (let cy = cy0; cy <= cy1; cy++) {
-    for (let cx = cx0; cx <= cx1; cx++) {
-      for (let id = cellHead[cy * cells + cx]!; id >= 0; id = cellNext[id]!) {
-        const dx = villagers.x[id]! - ax;
-        const dy = villagers.y[id]! - ay;
-        const distance = dx * dx + dy * dy;
-        if (distance < bestDistance || (distance === bestDistance && (best < 0 || id < best))) {
-          best = id;
-          bestDistance = distance;
-        }
-      }
-    }
-  }
-  return best;
-}
-
 /**
  * An animal of a kind walks in at a random tile of grass or forest on the
  * map's outer rows and columns, toward a point `WALK_IN` tiles inward. No
@@ -378,9 +325,8 @@ function walkIn(sim: Sim, kind: AnimalKind): void {
 /**
  * Moves every animal one tick. At dawn one animal of each kind the map lacks
  * walks in from its edge. An animal that is not already fleeing flees from the
- * nearest villager on the map within its kind's `fleeFrom`, found through a
- * grid of the villagers built once for the tick, so no animal looks at every
- * villager. Then it grazes, walks, or runs. Day and season make no difference.
+ * nearest villager on the map within its kind's `fleeFrom`, found through
+ * `sim.villagerGrid`, so no animal looks at every villager. Then it grazes, walks, or runs. Day and season make no difference.
  */
 export function moveAnimals(sim: Sim, dawn: boolean): void {
   const { animals, villagers } = sim;
@@ -388,11 +334,10 @@ export function moveAnimals(sim: Sim, dawn: boolean): void {
   let living = 0;
   for (let kind = 0; kind < ANIMAL_KINDS; kind++) living += animals.living[kind]!;
   if (living === 0) return;
-  gridVillagers(sim);
   for (let row = 0; row < MAX_ANIMALS; row++) {
     if (animals.state[row] === AnimalState.Gone) continue;
     if (animals.state[row] !== AnimalState.Fleeing) {
-      const threat = nearestVillager(sim, row, ANIMALS[animals.kind[row] as AnimalKind].fleeFrom);
+      const threat = nearestInOpen(sim, animals.x[row]!, animals.y[row]!, ANIMALS[animals.kind[row] as AnimalKind].fleeFrom);
       if (threat >= 0) startFlight(sim, row, villagers.x[threat]!, villagers.y[threat]!);
     }
     switch (animals.state[row]) {

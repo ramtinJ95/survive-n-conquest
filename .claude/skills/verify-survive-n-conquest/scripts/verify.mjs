@@ -5782,8 +5782,8 @@ const HUNT_BUILT = { every: 5, until: HUNT_FINISHED.before };
 const HUNT_WATCH_STEP = 2;
 const HUNT_UNTIL = { day: 2, time: '19:05' };
 const HUNTER_DOING = /^(Stalking a deer|Aiming at a deer|Walking to a kill to pick up food|Carrying food to (a barn|the camp)|Looking for deer|Idle, no deer within 40 tiles of the lodge|Idle, waiting for room in a store)$/;
-/** The view the follow keeps the hunter near, inside the clip's crop and as far right of the 300 px selection panel as it was of the 256 px one. */
-const HUNT_AIM_AT = { x: 544, y: 270 };
+/** The view the follow keeps the hunter near, inside the clip's crop and as far right of the 320 px selection panel as it was of the 256 px one. */
+const HUNT_AIM_AT = { x: 564, y: 270 };
 const HUNT_RECENTRE = 150;
 const HUNT_AT_BARN = 160;
 /** Game minutes the follow runs before it pauses to look where the hunter went. A hunter walks about 1.5 tiles a second. */
@@ -7032,7 +7032,8 @@ SCENARIOS.cold = async (session) => {
   const { reads, text, uiBoxes, skipOf, tunicPixels, click } = selectionDriver(session);
   const { lines } = hungerDriver(session);
   const at = async (page) => clockText(await session.gameMinutes(page));
-  const play = await session.open(CLIP, { record: true, search: COLD_SEARCH, clock: 'paused' });
+  // From the night of day 7 the strays kill the settlers at the camp, whose cold nights of winter the checks count.
+  const play = await session.open(CLIP, { record: true, search: `${COLD_SEARCH}&${NO_STRAYS}`, clock: 'paused' });
   const { page } = play;
   const away = () => page.mouse.move(CLIP.width - 5, CLIP.height - 5);
   const stockpiles = async () =>
@@ -7778,7 +7779,8 @@ SCENARIOS.readiness = async (session) => {
   const { reads, text, uiBoxes, click } = selectionDriver(session);
   const { lines } = hungerDriver(session);
   const at = async (page) => clockText(await session.gameMinutes(page));
-  const play = await session.open(CLIP, { record: true, search: COLD_SEARCH, clock: 'paused' });
+  // From the night of day 7 the strays kill the settlers at the camp, and the winter checks count them cold on day 10.
+  const play = await session.open(CLIP, { record: true, search: `${COLD_SEARCH}&${NO_STRAYS}`, clock: 'paused' });
   const { page } = play;
   const away = () => page.mouse.move(CLIP.width - 5, CLIP.height - 5);
   const reading = () =>
@@ -9543,21 +9545,23 @@ const peopleRows = (read) => Object.fromEntries(Object.keys(PEOPLE_OPENING).map(
 const sameReading = (read, reading) => read?.title === 'Camp' && JSON.stringify(peopleRows(read)) === JSON.stringify(reading);
 
 /**
- * The `strays` scenario plays seed 7 with no orders and `STRAYS_FOOD` at the camp, so the settlers live through the
- * night of day 7, the first of seed 7 that brings a stray. `scripts/strays.ts` plays the same game in `src/sim` and
- * gives the stray's tile, its alarm, its turn, its fall, and at each stop its state, health, and place.
+ * The `strays` scenario plays seed 7 with `STRAYS_FOOD` at the camp, so the settlers live through the night of day 7,
+ * the first of seed 7 that brings a stray, and gives `firewood-year`'s orders at 08:00 on day 1, so each of the four
+ * households has a house before that dusk and nobody sleeps at the camp: the stray walks to the fire and attacks
+ * nobody. `scripts/strays.ts` plays the same game in `src/sim` and gives the houses, the stray's tile, its alarm, its
+ * turn, its fall, and at each stop its state, health, and place, and the settlers at the camp and their health.
  */
 const STRAYS_FOOD = 1000;
 const STRAYS_SEARCH = `?seed=7&food=${STRAYS_FOOD}`;
 const STRAYS_SIM = join(ROOT, '.claude/skills/verify-survive-n-conquest/scripts/strays.ts');
-/** The opening view, which holds the camp and the stray's whole walk from the south, and the camp close up below the readiness panel, reached by the wheel and a main-button drag. */
-const STRAYS_VIEW = { wheel: 0, turn: { x: 0, y: 0 }, pan: { x: 0, y: 0 } };
-const STRAYS_CLOSE = { wheel: -1150, turn: { x: 0, y: 0 }, pan: { x: 0, y: 60 } };
+/** The view the orders are given from, which holds the camp and the stray's whole walk from the north west. */
+const STRAYS_VIEW = HIDES_YEAR_VIEW;
 const STRAY_STOPS = {
   dusk: { day: 7, time: '19:00' },
   out: { day: 7, time: '19:13' },
   walking: { day: 7, time: '21:00' },
-  alarm: { day: 7, time: '22:04' },
+  alarm: { day: 7, time: '21:12' },
+  housed: { day: 8, time: '01:00' },
   camp: { day: 8, time: '01:30' },
   turned: { day: 8, time: '04:49' },
   weakened: { day: 8, time: '07:00' },
@@ -9567,6 +9571,45 @@ const STRAY_STOPS = {
 const STRAY_HALF = 10;
 /** The shambler's middle, 0.75 m over its tile, the height a click aims at. */
 const STRAY_MIDDLE = 0.75;
+/** A settler's middle, low enough for a child's smaller figure, the height a click aims at. */
+const SETTLER_MIDDLE = 0.4;
+
+/**
+ * The camp close up at night: `HIDES_YEAR_VIEW`, where `strays` gives its orders, then `NIGHT_CLOSE.wheel` at the middle
+ * of the page and a main-button drag to look at `NIGHT_CLOSE.target`, which keeps the camp and its far edge below the
+ * readiness panel of autumn. `strays` and `attacks` both take it, so their nights compare from the same camera. The
+ * wheel leaves the look-at point where it is, and a drag moves it by the same ground for each pixel wherever it is, so
+ * the drag is the difference of the pans `aim.ts` gives to each point at the closer zoom.
+ */
+const NIGHT_CLOSE = { wheel: -700, target: [125.5, 125.5] };
+function nightClose() {
+  const aim = (view) => {
+    const result = spawnSync('bun', [SOW_AIM, '7', JSON.stringify(view), '[]'], { cwd: ROOT, encoding: 'utf8' });
+    const found = /^pan (\{[^}]*\}), looking at \(([\d.]+), ([\d.]+)\)/.exec(result.stdout);
+    if (result.status !== 0 || !found) fail(`aim.ts gave no pan: ${result.stdout}${result.stderr}`);
+    return { pan: JSON.parse(found[1]), at: [Number(found[2]), Number(found[3])] };
+  };
+  const wheel = HIDES_YEAR_VIEW.wheel + NIGHT_CLOSE.wheel;
+  const turn = { x: 0, y: 0 };
+  const from = aim({ wheel, turn, target: aim(HIDES_YEAR_VIEW).at }).pan;
+  const to = aim({ wheel, turn, target: NIGHT_CLOSE.target }).pan;
+  return { view: { wheel, turn, target: NIGHT_CLOSE.target }, drag: { x: to.x - from.x, y: to.y - from.y } };
+}
+async function takeNightClose(session, page, { drag }) {
+  const middle = { x: CLIP.width / 2, y: CLIP.height / 2 };
+  await page.mouse.move(middle.x, middle.y);
+  await page.mouse.wheel(0, NIGHT_CLOSE.wheel);
+  await session.still(page);
+  const from = { x: middle.x - drag.x / 2, y: middle.y - drag.y / 2 };
+  await session.drag(page, from, { x: from.x + drag.x, y: from.y + drag.y });
+  await session.still(page);
+}
+/** A shambler's deep red as the camp's fire lights it at night, too dark for `UNIT_COLORS.monsters`. */
+const MONSTER_BY_FIRE = ([r, g, b]) => r >= 35 && r > 3 * g && r > 2 * b;
+/** The pixel of a unit's middle at `view`, from its place in tiles. */
+const unitAim = (view, x, y, rise) => aimSeven(view, [[x - 0.5, y - 0.5, rise]])[0];
+/** A camp tile north of the fire, which no unit or house covers at the housed page's stop, for a click that selects the camp. The fire's own tile lies behind the south house's box from this camera. */
+const CAMP_TILE = [127, 126];
 
 SCENARIOS.strays = async (session) => {
   const errors = [];
@@ -9574,13 +9617,24 @@ SCENARIOS.strays = async (session) => {
   const stops = Object.values(STRAY_STOPS);
   const run = spawnSync('bun', [STRAYS_SIM, String(STRAYS_FOOD), JSON.stringify(stops)], { cwd: ROOT, encoding: 'utf8' });
   if (run.status !== 0) fail(`strays.ts failed: ${run.stderr}`);
-  const { stray, stops: sim } = JSON.parse(run.stdout);
+  const { houses, households, stray, stops: sim } = JSON.parse(run.stdout);
   const at = Object.fromEntries(Object.keys(STRAY_STOPS).map((name, index) => [name, sim[index]]));
   session.check(
     'src/sim puts the first stray of seed 7 out at the dusk of day 7, sounds the alarm, turns it at dawn, and fells it in daylight',
     stray?.out.minute === 'day 7 19:12' && Boolean(stray.alarm) && stray.turned?.minute === 'day 8 04:48' && stray.fell?.tick === stray.turned.tick + 450,
     JSON.stringify(stray),
   );
+  session.check(
+    "in src/sim, with the page's orders, each of the 4 households lives in a house finished before the dusk of day 7, and the stray attacks nobody",
+    houses.length === households && households === 4 && new Set(houses.map(({ household }) => household)).size === 4 && houses.every(({ household }) => household >= 0) && !stray?.attacked,
+    `${houses.map(({ slot, finished, household }) => `house ${slot} finished ${finished}, household ${household}`).join('; ')}; attacked: ${JSON.stringify(stray?.attacked ?? null)}`,
+  );
+  const { said } = siteDriver(session);
+  const giveOrders = async (page) => {
+    await takeForageView(session, page, HIDES_YEAR_VIEW);
+    const wrong = await giveYearOrders(session, page, FIREWOOD_YEAR_START, said);
+    session.check(`the ${FIREWOOD_YEAR_START.length} orders of firewood-year are given at 08:00 on day 1, each as its status line says`, wrong.length === 0, wrong.join(' | ') || 'all said');
+  };
   const tileOf = (stop) => [Math.floor(stop.x), Math.floor(stop.y), STRAY_MIDDLE];
   const [home] = aimSeven(STRAYS_VIEW, [[...stray.tile, STRAY_MIDDLE]]);
   const aimed = Object.fromEntries(Object.entries(at).filter(([, stop]) => stop.x !== null).map(([name, stop]) => [name, aimSeven(STRAYS_VIEW, [tileOf(stop)])[0]]));
@@ -9600,10 +9654,13 @@ SCENARIOS.strays = async (session) => {
 
   const play = await session.open(CLIP, { record: true, search: STRAYS_SEARCH, clock: 'paused' });
   const { page } = play;
+  await giveOrders(page);
   await session.reach(page, STRAY_STOPS.dusk);
   await session.still(page);
   const clipFrom = play.since();
   await session.screenshot(page, 'strays-1-dusk');
+  const sites = await page.getByRole('status', { name: 'House site' }).count();
+  session.check('at the dusk of day 7 no house site is left: every house stands', sites === 0, `${sites} House site labels`);
   const before = await click(page, home);
   session.check('before dusk a click on the tile the stray comes out on selects nothing', before === null, text(before));
 
@@ -9679,27 +9736,197 @@ SCENARIOS.strays = async (session) => {
     fallen === null && at.fallen.state === 'Gone' && left === 0,
     `${text(fallen)}; ${left} monster-red pixels around (${fell.x}, ${fell.y}), where src/sim put it at its fall`,
   );
-  await session.finishClip(play.context, page, 'strays-night', { from: clipFrom, decimate: true, width: 640, frames: 160 });
+  await session.finishClip(play.context, page, 'strays-night', { from: clipFrom, decimate: true, width: 640, frames: 100 });
   errors.push(...play.errors);
 
   const close = await session.open(CLIP, { search: STRAYS_SEARCH, clock: 'paused' });
-  const middle = { x: CLIP.width / 2, y: CLIP.height / 2 };
-  await close.page.mouse.move(middle.x, middle.y);
-  await close.page.mouse.wheel(0, STRAYS_CLOSE.wheel);
+  await giveOrders(close.page);
+  const camera = nightClose();
+  await takeNightClose(session, close.page, camera);
+  const closeView = camera.view;
+  await session.reach(close.page, STRAY_STOPS.housed);
   await session.still(close.page);
-  const { pan } = STRAYS_CLOSE;
-  await session.drag(close.page, { x: middle.x - pan.x / 2, y: middle.y - pan.y / 2 }, { x: middle.x + pan.x / 2, y: middle.y + pan.y / 2 });
-  await session.still(close.page);
+  await session.screenshot(close.page, 'strays-housed-night');
+  const campRead = await click(close.page, aimSeven(closeView, [CAMP_TILE])[0]);
+  const housedNews = await newsLines(close.page);
+  const { atCamp, inside, settlerHealth } = at.housed;
+  session.check(
+    'at the camp at night no settler stands at the camp and every settler is unhurt: a house keeps its people safe',
+    campRead?.title === 'Camp' && campRead.rows['Settlers here'] === '0' && !housedNews.some((line) => line.includes('killed')) && atCamp.length === 0 && inside === settlerHealth.length && settlerHealth.every((health) => health === 10),
+    `${text(campRead)}; news: ${housedNews.join(' | ') || 'no lines'}; src/sim: ${atCamp.length} at the camp, ${inside} of ${settlerHealth.length} inside, health ${settlerHealth.join(', ')}`,
+  );
   await session.reach(close.page, STRAY_STOPS.camp);
   await session.still(close.page);
-  await session.screenshot(close.page, 'strays-night-beside-settlers');
-  const [closeAim] = aimSeven(STRAYS_CLOSE, [tileOf(at.camp)]);
-  const picked = await click(close.page, closeAim);
+  await session.screenshot(close.page, 'strays-night-close');
+  const picked = await click(close.page, unitAim(closeView, at.camp.x, at.camp.y, STRAY_MIDDLE));
   await session.screenshot(close.page, 'strays-panel');
-  session.check('at night beside the settlers at the camp a click on the shambler selects it', matches(picked, at.camp), text(picked));
+  session.check('at night at the camp, close up, a click on the shambler selects it', matches(picked, at.camp), text(picked));
   await close.context.close();
   errors.push(...close.errors);
   session.check('no page errors', errors.length === 0, errors.join(' | ') || 'none');
+};
+
+/**
+ * The `attacks` scenario plays seed 7 with `ATTACKS_SETTLERS` and no orders, so every household sleeps at the camp,
+ * with a girl of 9 and a boy of 7 among them. `scripts/attacks.ts` plays the same game in `src/sim` and gives the
+ * camp's waking, each blow, the deaths, the heals at dawn, and at each stop every settler and shambler.
+ */
+const ATTACKS_SETTLERS = 'm30,w28,w9,m7;m26,w25;m24,w23;m22,w21';
+const ATTACKS_SEARCH = `?seed=7&food=1000&settlers=${ATTACKS_SETTLERS}`;
+const ATTACKS_SIM = join(ROOT, '.claude/skills/verify-survive-n-conquest/scripts/attacks.ts');
+/** The settler the strays strike: the man of 24 when the game opens. */
+const ATTACKED = 6;
+/** The girl of 9, who keeps away from the shambler. */
+const YOUNG = 2;
+/** The clip keeps the clock, the camp, both panels at the bottom, and the news, and leaves out the toolbar. */
+const ATTACKS_CLIP = { crop: { x: 0, y: 0, width: 800, height: 540 }, width: 640, decimate: true, frames: 40 };
+/** The page reaches every stop but `end`, which only runs `attacks.ts` past the fall of the second stray at 01:03. */
+const ATTACK_STOPS = {
+  before: { day: 8, time: '00:40' },
+  resting: { day: 8, time: '00:51' },
+  woke: { day: 8, time: '00:52' },
+  unhoused: { day: 8, time: '01:00' },
+  young: { day: 8, time: '01:10' },
+  wounded: { day: 8, time: '01:15' },
+  fallen: { day: 8, time: '01:20' },
+  spot: { day: 8, time: '01:30' },
+  healed: { day: 8, time: '04:49' },
+  died: { day: 9, time: '01:01' },
+  end: { day: 9, time: '01:10' },
+};
+
+SCENARIOS.attacks = async (session) => {
+  const { reads, text, click } = selectionDriver(session);
+  const run = spawnSync('bun', [ATTACKS_SIM, ATTACKS_SETTLERS, '1000', JSON.stringify(Object.values(ATTACK_STOPS))], { cwd: ROOT, encoding: 'utf8' });
+  if (run.status !== 0) fail(`attacks.ts failed: ${run.stderr}`);
+  const { camp, strays, woke, blows, deaths, heals, stops: sim } = JSON.parse(run.stdout);
+  const at = Object.fromEntries(Object.keys(ATTACK_STOPS).map((name, index) => [name, sim[index]]));
+  const struck = blows.filter(({ id }) => id === ATTACKED);
+  const [first, second] = strays;
+  session.check(
+    'in src/sim the stray of day 7 wakes the camp, strikes the man of 24 three times, and falls at the camp at night; he heals 2 at dawn; the stray of day 8 kills him',
+    first?.fell?.atNight && first.fell.killed && woke[0]?.awake && struck.map(({ health }) => health).join() === '8,6,4,4,2,0' &&
+      heals.some(({ id, to }) => id === ATTACKED && to === 6) && deaths.length === 1 && deaths[0].id === ATTACKED && deaths[0].cause === 'Shambler' && second?.fell?.atNight && second.fell.killed,
+    `woke ${woke.map(({ minute, awake }) => `${minute} ${awake ? 'awake' : 'asleep'}`).join(', ')}; blows ${struck.map(({ minute, health }) => `${minute} to ${health}`).join(', ')}; heals ${JSON.stringify(heals)}; deaths ${JSON.stringify(deaths)}; strays fell ${strays.map(({ fell }) => fell?.minute).join(', ')}`,
+  );
+  const night = nightClose();
+  const { view } = night;
+  const settlerAt = (stop, id) => stop.settlers[id];
+  const aimSettler = (stop, id) => unitAim(view, settlerAt(stop, id).x, settlerAt(stop, id).y, SETTLER_MIDDLE);
+  const aimShambler = (stop) => unitAim(view, stop.shamblers[0].x, stop.shamblers[0].y, STRAY_MIDDLE);
+  const jorrin = settlerAt(at.resting, ATTACKED);
+  const isJorrin = (read) => read?.title === jorrin.name;
+  const health = (read) => read?.rows.Health ?? 'no Health row';
+  const box = ({ x, y }) => ({ x: x - STRAY_HALF, y: y - STRAY_HALF, width: 2 * STRAY_HALF, height: 2 * STRAY_HALF });
+  const newsLines = async (page) => ((await page.getByRole('log', { name: 'Settlement news' }).count()) > 0 ? page.getByRole('log', { name: 'Settlement news' }).locator('p').allTextContents() : []);
+
+  const play = await session.open(CLIP, { record: true, search: ATTACKS_SEARCH, clock: 'paused' });
+  const { page } = play;
+  await takeForageView(session, page, HIDES_YEAR_VIEW);
+  await takeNightClose(session, page, night);
+  await session.reach(page, ATTACK_STOPS.before);
+  await session.still(page);
+  const clipFrom = play.since();
+  const slow = { speed: '1' };
+
+  await session.reach(page, ATTACK_STOPS.resting, slow);
+  await session.still(page);
+  const resting = await click(page, aimSettler(at.resting, ATTACKED));
+  session.check(
+    `before the camp wakes a click on the man of 24 at his spot selects ${jorrin.name}, resting at the camp`,
+    isJorrin(resting) && resting.rows.Doing === 'Resting at the camp' && !('Health' in resting.rows),
+    text(resting),
+  );
+
+  await session.reach(page, ATTACK_STOPS.woke, slow);
+  await session.still(page);
+  const fighter = await reads(page);
+  const shambler = await click(page, aimShambler(at.woke));
+  await session.screenshot(page, 'attacks-1-woke');
+  const young = await click(page, aimSettler(at.woke, YOUNG));
+  session.check(
+    'the camp wakes when the shambler attacks on its ground: a fighter reads Fighting a shambler, and the shambler Attacking a settler',
+    at.woke.awake && isJorrin(fighter) && fighter.rows.Doing === 'Fighting a shambler' && shambler?.title === 'Shambler' && shambler.rows.Doing === 'Attacking a settler',
+    `${text(fighter)} | ${text(shambler)}; src/sim: awake ${at.woke.awake}, ${at.woke.settlers.map(({ name, state }) => `${name} ${state}`).join(', ')}`,
+  );
+  const away = (stop, id) => {
+    const settler = settlerAt(stop, id);
+    const foe = stop.shamblers[0];
+    const toward = Math.atan2(foe.y - camp.y, foe.x - camp.x);
+    const from = Math.atan2(settler.y - camp.y, settler.x - camp.x);
+    const across = Math.PI - Math.abs(((from - toward + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+    return { edge: Math.abs(settler.fromCamp - camp.radius) < 0.05, across };
+  };
+  const children = at.young.settlers.filter(({ age }) => age < 16);
+  session.check(
+    "the young walk away: a child's panel reads Keeping away from a shambler, and in src/sim the young stand at the far edge of the camp's disc from the shambler",
+    young?.title.split(',')[0] === settlerAt(at.woke, YOUNG).name && young.rows.Doing === 'Keeping away from a shambler' && children.length === 2 &&
+      children.every(({ id, state }) => state === 'Fleeing' && away(at.young, id).edge && away(at.young, id).across < Math.PI / 4),
+    `${text(young)}; src/sim at ${at.young.minute}: ${children.map(({ id, name, state, fromCamp }) => `${name} ${state} ${fromCamp.toFixed(2)} tiles from the center, ${((away(at.young, id).across * 180) / Math.PI).toFixed(0)} degrees from straight across`).join('; ')}`,
+  );
+  const again = await click(page, aimSettler(at.woke, ATTACKED));
+
+  await session.reach(page, ATTACK_STOPS.unhoused, slow);
+  await session.still(page);
+  await session.screenshot(page, 'attacks-unhoused-night');
+  await session.reach(page, ATTACK_STOPS.young, slow);
+  await session.still(page);
+  await session.screenshot(page, 'attacks-2-young');
+
+  await session.reach(page, ATTACK_STOPS.wounded, slow);
+  await session.still(page);
+  const wounded = await reads(page);
+  await session.screenshot(page, 'attacks-wounded-panel');
+  session.check(
+    "the wounded settler's panel reads Health 4 of 10, wounded",
+    isJorrin(again) && isJorrin(wounded) && health(wounded) === '4 of 10, wounded' && settlerAt(at.wounded, ATTACKED).health === 4,
+    `${text(wounded)}; src/sim health ${settlerAt(at.wounded, ATTACKED).health}`,
+  );
+  const fightAim = aimShambler(at.wounded);
+  await click(page, fightAim);
+  const fightShot = await session.screenshot(page, 'attacks-3-fight');
+  const fallAim = unitAim(view, first.fell.x, first.fell.y, STRAY_MIDDLE);
+  const redBefore = pixelsIn(fightShot, CLIP.width, box(fallAim), MONSTER_BY_FIRE).count;
+
+  await session.reach(page, ATTACK_STOPS.fallen, slow);
+  await session.still(page);
+  const fallen = await reads(page);
+  const fallenShot = await session.screenshot(page, 'attacks-4-fallen');
+  const redAfter = pixelsIn(fallenShot, CLIP.width, box(fallAim), MONSTER_BY_FIRE).count;
+  const clipTo = play.since() + 1;
+  session.check(
+    'the stray falls at the camp: its panel closes, and the monster red by the fire where it fought is gone',
+    fallen === null && at.fallen.shamblers.length === 0 && redBefore >= 10 && redAfter === 0,
+    `${text(fallen)}; ${redBefore} monster-red pixels around (${fallAim.x}, ${fallAim.y}) at ${at.wounded.minute}, ${redAfter} at ${at.fallen.minute}; src/sim: it fell at ${first.fell.minute}`,
+  );
+
+  await session.reach(page, ATTACK_STOPS.spot);
+  await session.still(page);
+  const back = await click(page, aimSettler(at.spot, ATTACKED));
+  await session.reach(page, ATTACK_STOPS.healed);
+  await session.still(page);
+  const healed = await reads(page);
+  await session.screenshot(page, 'attacks-5-healed');
+  session.check(
+    "after the dawn the wounded settler's panel reads Health 6 of 10, wounded",
+    isJorrin(back) && health(back) === '4 of 10, wounded' && isJorrin(healed) && health(healed) === '6 of 10, wounded',
+    `at ${at.spot.minute}: ${text(back)} | at ${at.healed.minute}: ${text(healed)}`,
+  );
+
+  await session.reach(page, ATTACK_STOPS.died);
+  await session.still(page);
+  const dead = await reads(page);
+  const lines = await newsLines(page);
+  await session.screenshot(page, 'attacks-news-death');
+  const [death] = deaths;
+  const deathLine = `Day ${death.minute.split(' ')[1]}, ${death.minute.slice(-5)}. ${death.name} was killed by a shambler.`;
+  session.check(
+    `the news says "${deathLine}", and the dead settler's panel reads Killed by a shambler at ${death.age} and no health`,
+    lines.includes(deathLine) && isJorrin(dead) && dead.rows.Doing === `Killed by a shambler at ${death.age}` && !('Health' in dead.rows),
+    `${lines.join(' | ') || 'no lines'}; ${text(dead)}`,
+  );
+  await session.finishClips(play.context, page, [{ label: 'attacks-night', from: clipFrom, to: clipTo, ...ATTACKS_CLIP }]);
+  session.check('no page errors', play.errors.length === 0, play.errors.join(' | ') || 'none');
 };
 
 SCENARIOS.people = async (session) => {

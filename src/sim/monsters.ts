@@ -1,18 +1,20 @@
 import { kindOf, siteX0, siteY0 } from './buildings';
 import { type Season, TICKS_PER_SECOND, dayIndexAt, seasonAt } from './calendar';
 import type { FlowField } from './flowField';
-import { type TileMap, stepAllowed, tileAt, walkable } from './map';
+import { BLOWS, NEVER_STRUCK, aim, listShambler, onTheHunt } from './combat';
+import { clearGrid, gridVillagers, villagerWithin } from './grid';
+import { type TileMap, clearWalk, stepAllowed, tileAt, walkable } from './map';
 import { hash, hashUnit } from './noise';
 import { SiteState } from './orders';
 import type { Sim } from './sim';
-import { VillagerState } from './villagerState';
 
 /**
  * What a monster is doing. A row that is `Gone` holds no monster, and the next
  * stray takes the lowest such row. `Looping` is the benchmark's load: it walks
- * to the camp and comes back in at the map's edge without end.
+ * to the camp and comes back in at the map's edge without end. A shambler that
+ * walks toward the camp and sees a villager in the open is `Attacking` it.
  */
-export const MonsterState = { Gone: 0, Walking: 1, TurningBack: 2, Looping: 3 } as const;
+export const MonsterState = { Gone: 0, Walking: 1, TurningBack: 2, Looping: 3, Attacking: 4 } as const;
 export type MonsterState = (typeof MonsterState)[keyof typeof MonsterState];
 
 /** The most monsters on a map at once: the design's late assault. */
@@ -50,6 +52,7 @@ export type Side = (typeof Side)[keyof typeof Side];
 /**
  * The tiles a shambler walks through, kept so that it walks back the way it
  * came. A night of 1,650 ticks at `SHAMBLER_STEP` crosses 82.5 tiles at most.
+ * A chase that would enter more distinct tiles stops where the trail is full.
  */
 const TRAIL = 96;
 const TAN_22_5 = Math.SQRT2 - 1;
@@ -73,6 +76,10 @@ export interface Monsters {
   /** `TRAIL` tiles per row: the tile it came out on, then each tile it reached the center of, the last its own. Its walk back takes them off from the end. */
   readonly trail: Int32Array;
   readonly trailLength: Uint8Array;
+  /** The villager each attacking shambler attacks, or -1. */
+  readonly target: Int32Array;
+  /** The tick of each shambler's last blow. */
+  readonly blowAt: Int32Array;
   /** How many random numbers each looping monster has drawn. Each draw hashes the seed, the id, and this count, so no monster's draws depend on another's. */
   readonly draws: Uint32Array;
   /** One past the highest row that ever held a monster. */
@@ -83,6 +90,13 @@ export interface Monsters {
   /** The tick of the latest alarm and the side it named, or -1. */
   alarmAt: number;
   alarmSide: Side;
+  /**
+   * Whether the camp is awake: an attacking shambler stood on the camp's
+   * ground, within `CAMP_GROUND` of its center, when the monsters last moved.
+   * The brief's "a shambler attacks anyone at the camp" is read as this, so the
+   * camp wakes as the shambler comes onto its ground, before its first blow.
+   */
+  campAwake: boolean;
   /** Scratch for `comeOut`: the tiles that qualify. Not part of the simulation's state. */
   readonly candidates: Int32Array;
 }
@@ -110,12 +124,15 @@ export function createMonsters(map: TileMap, flow: FlowField, looping: number): 
     home: new Int32Array(MAX_MONSTERS).fill(-1),
     trail: new Int32Array(MAX_MONSTERS * TRAIL),
     trailLength: new Uint8Array(MAX_MONSTERS),
+    target: new Int32Array(MAX_MONSTERS).fill(-1),
+    blowAt: new Int32Array(MAX_MONSTERS).fill(NEVER_STRUCK),
     draws: new Uint32Array(MAX_MONSTERS),
     used: looping,
     duskAt: -1,
     dawnAt: -1,
     alarmAt: -1,
     alarmSide: Side.East,
+    campAwake: false,
     candidates: new Int32Array(tiles),
   };
   for (let id = 0; id < looping; id++) {
@@ -142,16 +159,10 @@ export function straysOn(seed: number, day: number, season: Season): number {
   return hashUnit(seed ^ NIGHT_SALT, day, 1) < odds.two ? 2 : 1;
 }
 
-/** Whether a living settler or a site or building stands within `reach` tiles of a point, building tiles measured at their centers. */
+/** Whether a living settler, by `sim.villagerGrid`, or a site or building stands within `reach` tiles of a point, building tiles measured at their centers. */
 export function nearSettlement(sim: Sim, x: number, y: number, reach: number): boolean {
-  const { villagers } = sim;
+  if (villagerWithin(sim, x, y, reach)) return true;
   const most = reach * reach;
-  for (let id = 0; id < villagers.count; id++) {
-    if (villagers.state[id] === VillagerState.Dead) continue;
-    const dx = villagers.x[id]! - x;
-    const dy = villagers.y[id]! - y;
-    if (dx * dx + dy * dy <= most) return true;
-  }
   const { sites } = sim.orders;
   for (let slot = 0; slot < sites.used; slot++) {
     if (sites.state[slot] === SiteState.Free) continue;
@@ -170,10 +181,12 @@ export function nearSettlement(sim: Sim, x: number, y: number, reach: number): b
  * walkable tiles with a walk to the camp, `STRAY_RING` tiles from it in a
  * straight line, and, when `clear`, with no settler or building within
  * `CLEAR_OF`. With none, the ring's far edge moves out by `RING_WIDENS` until it
- * passes the map's farthest corner.
+ * passes the map's farthest corner. It lists the villagers in the grid first,
+ * so it answers for where they stand when it is called outside a tick.
  */
 export function strayTiles(sim: Sim, clear: boolean): number {
   const { map, flow, monsters } = sim;
+  gridVillagers(sim);
   const { size } = map;
   const campX = (flow.goal % size) + 0.5;
   const campY = Math.floor(flow.goal / size) + 0.5;
@@ -218,6 +231,8 @@ export function comeOut(sim: Sim, day: number, count: number): void {
     standOnTile(map, monsters, row, tile);
     monsters.health[row] = SHAMBLER_HEALTH;
     monsters.home[row] = tile;
+    monsters.target[row] = -1;
+    monsters.blowAt[row] = NEVER_STRUCK;
     trail[row * TRAIL] = tile;
     monsters.trailLength[row] = 1;
     monsters.used = Math.max(monsters.used, row + 1);
@@ -275,17 +290,62 @@ function shamble(sim: Sim, row: number): void {
     if (back) {
       if (length === 1) return;
       trailLength[row] = length - 1;
-    } else if (length < TRAIL) {
-      trail[base + length] = to;
-      trailLength[row] = length + 1;
-    } else return;
+    } else if (!enter(monsters, row, to)) return;
   }
+}
+
+/**
+ * Puts a tile a shambler entered on its trail. A tile already on it cuts the
+ * trail back to it, so the walk back retraces no loop of a chase. Returns false
+ * when the trail is full.
+ */
+function enter(monsters: Monsters, row: number, tile: number): boolean {
+  const { trail, trailLength } = monsters;
+  const base = row * TRAIL;
+  const length = trailLength[row]!;
+  for (let at = 0; at < length; at++) {
+    if (trail[base + at] === tile) {
+      trailLength[row] = at + 1;
+      return true;
+    }
+  }
+  if (length === TRAIL) return false;
+  trail[base + length] = tile;
+  trailLength[row] = length + 1;
+  return true;
+}
+
+/**
+ * One tick of an attacking shambler's chase: `SHAMBLER_STEP` straight toward
+ * its target, until it stands within its blow's reach. While water, rock, or a
+ * building lies on the straight way, it takes a step of its walk toward the
+ * camp instead, where the sleepers it hunts lie, until the way is clear.
+ */
+function chase(sim: Sim, row: number): void {
+  const { map, monsters, villagers } = sim;
+  const { x, y } = monsters;
+  const target = monsters.target[row]!;
+  const dx = villagers.x[target]! - x[row]!;
+  const dy = villagers.y[target]! - y[row]!;
+  const distance = Math.sqrt(dx * dx + dy * dy);
+  if (distance <= BLOWS.shambler.reach) return;
+  if (!clearWalk(map, x[row]!, y[row]!, villagers.x[target]!, villagers.y[target]!)) {
+    shamble(sim, row);
+    return;
+  }
+  const nx = Math.fround(x[row]! + (dx / distance) * SHAMBLER_STEP);
+  const ny = Math.fround(y[row]! + (dy / distance) * SHAMBLER_STEP);
+  const tile = tileAt(map, nx, ny);
+  if (tile !== monsters.trail[row * TRAIL + monsters.trailLength[row]! - 1] && !enter(monsters, row, tile)) return;
+  x[row] = nx;
+  y[row] = ny;
 }
 
 function turnBack(sim: Sim, row: number): void {
   const { monsters } = sim;
   const { size } = sim.map;
   monsters.state[row] = MonsterState.TurningBack;
+  monsters.target[row] = -1;
   const length = monsters.trailLength[row]!;
   const at = monsters.trail[row * TRAIL + length - 1]!;
   const centered = monsters.x[row] === (at % size) + 0.5 && monsters.y[row] === Math.floor(at / size) + 0.5;
@@ -302,9 +362,11 @@ export function removeMonster(monsters: Monsters, row: number): void {
  * Moves every monster one tick. At dusk the night's strays come out, as many
  * as `straysOn` draws, or as the population's `strayNight` sets. At dawn
  * every shambler turns back, and in daylight each loses 1 health every
- * `DAYLIGHT_TICKS` from the dawn and is gone at 0. Then each walks. The first
- * shambler in a night to come within `ALARM_REACH` of a settler or a building
- * sounds the alarm, which drops the clock to 1×.
+ * `DAYLIGHT_TICKS` from the dawn and is gone at 0. A shambler out at night
+ * picks its victim, then chases it, or walks toward the camp when it sees none.
+ * The first shambler in a night to come within `ALARM_REACH` of a settler or a
+ * building sounds the alarm, which drops the clock to 1×. Each hunting shambler
+ * ends in `sim.shamblerGrid`, and one attacking on the camp's ground wakes the camp.
  */
 export function moveMonsters(sim: Sim, night: boolean, dusk: boolean, dawn: boolean): void {
   const { monsters } = sim;
@@ -317,7 +379,7 @@ export function moveMonsters(sim: Sim, night: boolean, dusk: boolean, dawn: bool
   }
   if (dawn) {
     monsters.dawnAt = sim.tick;
-    for (let row = 0; row < monsters.used; row++) if (state[row] === MonsterState.Walking) turnBack(sim, row);
+    for (let row = 0; row < monsters.used; row++) if (onTheHunt(state[row]!)) turnBack(sim, row);
   }
   const sunlit = sim.tick - monsters.dawnAt;
   const burns = !night && monsters.dawnAt >= 0 && sunlit > 0 && sunlit % DAYLIGHT_TICKS === 0;
@@ -326,6 +388,8 @@ export function moveMonsters(sim: Sim, night: boolean, dusk: boolean, dawn: bool
   const { size } = map;
   const { goal, next, entrances, entranceCount } = sim.flow;
   const { x, y } = monsters;
+  clearGrid(sim.shamblerGrid);
+  monsters.campAwake = false;
   for (let row = 0; row < monsters.used; row++) {
     const now = state[row];
     if (now === MonsterState.Gone) continue;
@@ -358,7 +422,10 @@ export function moveMonsters(sim: Sim, night: boolean, dusk: boolean, dawn: bool
         continue;
       }
     }
-    shamble(sim, row);
+    if (onTheHunt(state[row]!)) aim(sim, row);
+    if (state[row] === MonsterState.Attacking) chase(sim, row);
+    else shamble(sim, row);
+    listShambler(sim, row);
     if (listening && monsters.alarmAt < monsters.duskAt && nearSettlement(sim, x[row]!, y[row]!, ALARM_REACH)) {
       monsters.alarmAt = sim.tick;
       monsters.alarmSide = campSide(sim, x[row]!, y[row]!);

@@ -3,6 +3,7 @@ import { type Animals, createAnimals, moveAnimals } from './animals';
 import { type SiteTasks, createSiteTasks, resetSite } from './building';
 import { TICKS_PER_SECOND, startsYear } from './calendar';
 import { campTile } from './camp';
+import { strike } from './combat';
 import { isDawn, isNight } from './daylight';
 import { DAWN } from './dawn';
 import { VILLAGER_ROWS } from './villagerState';
@@ -13,10 +14,11 @@ import { frost, frostTick } from './frost';
 import { type Gathering, createGathering } from './gathering';
 import { type GoodsState, type PutDownSearch, createGoodsState, createPutDownSearch, refreshStack, spoilGoods } from './goods';
 import { type Households, MAX_HOUSEHOLDS, NO_HOME, NO_VILLAGER, addMember, createHouseholds, formHousehold } from './households';
+import { type Grid, createGrid, gridVillagers } from './grid';
 import { type Hunting, createHunting } from './hunting';
 import { setPlaces } from './jobs';
 import { type TileMap, copyMap } from './map';
-import { type Monsters, createMonsters, moveMonsters } from './monsters';
+import { MAX_MONSTERS, type Monsters, createMonsters, moveMonsters } from './monsters';
 import { MAX_SITES, type OrderCommand, type OrderOutcome, type Orders, applyOrder, createOrders } from './orders';
 import { type PathSearch, createPathSearch } from './paths';
 import { CAMP_FOOD, type Stores, createStores } from './stores';
@@ -64,7 +66,7 @@ export interface StrayNight {
 }
 
 /** A `strayNight` that brings no stray on any night. */
-const NO_STRAYS: StrayNight = { day: -1, strays: 0 };
+export const NO_STRAYS: StrayNight = { day: -1, strays: 0 };
 
 export interface Population {
   readonly villagers: number;
@@ -172,6 +174,9 @@ export interface Tally {
   /** Units of food carried from a common store into a home. */
   carriedHome: number;
   died: number;
+  /** Villagers killed by a shambler, and shamblers killed by villagers. */
+  killed: number;
+  shamblersKilled: number;
   /** Units of food a forager picked. */
   foraged: number;
   /** Units of food a forager put into a store. */
@@ -248,6 +253,10 @@ export interface Sim {
   readonly monsters: Monsters;
   readonly strayNight: StrayNight | null;
   readonly animals: Animals;
+  /** Every living villager, built each tick once the villagers moved. */
+  readonly villagerGrid: Grid;
+  /** Every shambler walking or attacking, built at the end of the monsters' move. */
+  readonly shamblerGrid: Grid;
   readonly orders: Orders;
   readonly siteTasks: SiteTasks;
   readonly gathering: Gathering;
@@ -343,6 +352,8 @@ export function createSim(source: TileMap, population: Population): Sim {
     monsters: createMonsters(map, flow, population.monsters),
     strayNight: population.strayNight ?? null,
     animals: createAnimals(map, population.animals ?? true),
+    villagerGrid: createGrid(map.size, VILLAGER_ROWS),
+    shamblerGrid: createGrid(map.size, MAX_MONSTERS),
     orders: createOrders(map, camp),
     siteTasks: createSiteTasks(map.size),
     gathering: createGathering(map),
@@ -370,6 +381,8 @@ export function createSim(source: TileMap, population: Population): Sim {
       fromFields: 0,
       spoiledOnFields: 0,
       lost: 0,
+      killed: 0,
+      shamblersKilled: 0,
     },
     thisYear: { born: 0, died: 0 },
     workplaceYears: createWorkplaceYears(),
@@ -430,8 +443,11 @@ export function applyCommand(sim: Sim, command: Command): OrderOutcome | undefin
  * which land gained walks to the camp, and then the steps of `DAWN` run in
  * their order. A step whose tick ends on the first tick of a calendar year
  * starts the year's births and deaths, and its ripe and killed field tiles, from 0, so what ran in it counts in the
- * year before. Then the villagers, the animals, and the monsters move, and at a
- * dusk the night's strays come out. Once the settlement has died out, nothing runs.
+ * year before. Then the villagers move, the grid of villagers lists where they
+ * stand, and the animals and the monsters move, and at a dusk the night's
+ * strays come out. The blows land last, once every unit has moved, so reach is
+ * measured where the frame draws them, and every blow of the tick lands before
+ * anyone it kills dies. Once the settlement has died out, nothing runs.
  */
 export function step(sim: Sim): void {
   if (sim.over) return;
@@ -450,8 +466,10 @@ export function step(sim: Sim): void {
   }
   moveVillagers(sim, night);
   if (sim.flow.gainedCount > 0) reachTasks(sim);
+  gridVillagers(sim);
   moveAnimals(sim, dawn);
   moveMonsters(sim, night, dusk, dawn);
+  strike(sim);
   sim.tick += 1;
   if (startsYear(sim.tick)) {
     sim.thisYear.born = 0;

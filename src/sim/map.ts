@@ -58,6 +58,31 @@ export function walkable(map: TileMap, tile: number): boolean {
   return kind === TileKind.Grass || kind === TileKind.Forest || kind === TileKind.Bare;
 }
 
+/** Whether a straight walk from one point to another, in steps of a quarter tile, stays on walkable land and cuts no blocked corner. */
+export function clearWalk(map: TileMap, fromX: number, fromY: number, toX: number, toY: number): boolean {
+  const steps = Math.ceil(Math.hypot(toX - fromX, toY - fromY) * 4);
+  let x = fromX;
+  let y = fromY;
+  for (let at = 1; at <= steps; at++) {
+    const nx = fromX + ((toX - fromX) * at) / steps;
+    const ny = fromY + ((toY - fromY) * at) / steps;
+    if (!canStep(map, x, y, nx, ny)) return false;
+    x = nx;
+    y = ny;
+  }
+  return true;
+}
+
+/**
+ * Whether a step shorter than a tile may go from one position to another. Like
+ * a flow field route, it cuts a corner only when both tiles beside it are walkable.
+ */
+export function canStep(map: TileMap, fromX: number, fromY: number, toX: number, toY: number): boolean {
+  if (!walkable(map, tileAt(map, toX, toY))) return false;
+  const turnsCorner = Math.floor(fromX) !== Math.floor(toX) && Math.floor(fromY) !== Math.floor(toY);
+  return !turnsCorner || (walkable(map, tileAt(map, toX, fromY)) && walkable(map, tileAt(map, fromX, toY)));
+}
+
 /** The eight directions of a step, the four sides first. */
 export const DIRECTIONS = 8;
 const STEP_X = Int8Array.of(1, -1, 0, 0, 1, 1, -1, -1);

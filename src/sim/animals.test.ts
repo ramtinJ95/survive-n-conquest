@@ -4,6 +4,7 @@ import { Building } from './buildings';
 import { TICKS_PER_DAY } from './calendar';
 import { isDawn } from './daylight';
 import { Good } from './goods';
+import { gridVillagers } from './grid';
 import { TileKind, tileAt } from './map';
 import { generateMap } from './mapgen';
 import { NOBODY, SETTLERS, type Sim, applyCommand, createSim, populationFor, step } from './sim';
@@ -27,6 +28,12 @@ function deerAndVillager(vx: number, vy: number, dx: number, dy: number, water: 
   const deer = addAnimal(sim.animals, AnimalKind.Deer, dx, dy);
   sim.animals.until[deer] = 1_000_000;
   return { sim, deer };
+}
+
+/** One tick of the animals alone, with the villagers listed in the grid where they stand, as a tick lists them before the animals move. */
+function moveNow(sim: Sim): void {
+  gridVillagers(sim);
+  moveAnimals(sim, false);
 }
 
 function living(sim: Sim): number[] {
@@ -102,14 +109,14 @@ describe('deer', () => {
 
   it('run from a villager 6 tiles away, straight away from it at 3 tiles a second, and not from one 7 tiles away', () => {
     const near = deerAndVillager(26.5, 20.5, 20.5, 20.5);
-    moveAnimals(near.sim, false);
+    moveNow(near.sim);
     expect(near.sim.animals.state[near.deer]).toBe(AnimalState.Fleeing);
-    for (let tick = 1; tick < 10; tick++) moveAnimals(near.sim, false);
+    for (let tick = 1; tick < 10; tick++) moveNow(near.sim);
     expect(near.sim.animals.x[near.deer]).toBeCloseTo(17.5, 4);
     expect(near.sim.animals.y[near.deer]).toBe(20.5);
 
     const far = deerAndVillager(27.5, 20.5, 20.5, 20.5);
-    for (let tick = 0; tick < 10; tick++) moveAnimals(far.sim, false);
+    for (let tick = 0; tick < 10; tick++) moveNow(far.sim);
     expect(far.sim.animals.state[far.deer]).toBe(AnimalState.Grazing);
     expect(far.sim.animals.x[far.deer]).toBe(20.5);
   });
@@ -119,7 +126,7 @@ describe('deer', () => {
     const states: number[] = [];
     for (let tick = 0; tick <= DEER.fleeTicks + 1; tick++) {
       sim.tick = tick;
-      moveAnimals(sim, false);
+      moveNow(sim);
       states.push(sim.animals.state[deer]!);
     }
     expect(states.slice(0, DEER.fleeTicks)).toEqual(new Array(DEER.fleeTicks).fill(AnimalState.Fleeing));
@@ -128,7 +135,7 @@ describe('deer', () => {
 
     sim.villagers.x[0] = sim.animals.x[deer]! + 5;
     sim.tick += 1;
-    moveAnimals(sim, false);
+    moveNow(sim);
     expect(sim.animals.state[deer]).toBe(AnimalState.Fleeing);
   });
 
@@ -136,7 +143,7 @@ describe('deer', () => {
     const { sim, deer } = deerAndVillager(21.5, 20.5, 16.5, 20.5, [15]);
     for (let tick = 0; tick < 30; tick++) {
       sim.tick = tick;
-      moveAnimals(sim, false);
+      moveNow(sim);
       expect(sim.animals.x[deer]!).toBeGreaterThanOrEqual(16);
     }
     expect(sim.animals.state[deer]).toBe(AnimalState.Fleeing);
@@ -149,12 +156,12 @@ describe('deer', () => {
     sim.animals.state[deer] = AnimalState.Walking;
     sim.animals.targetX[deer] = 20.5;
     sim.animals.targetY[deer] = 23.5;
-    for (let tick = 0; tick < 50 && sim.animals.state[deer] === AnimalState.Walking; tick++) moveAnimals(sim, false);
+    for (let tick = 0; tick < 50 && sim.animals.state[deer] === AnimalState.Walking; tick++) moveNow(sim);
     expect([sim.animals.x[deer], sim.animals.y[deer]]).toEqual([20.5, 23.5]);
     sim.animals.state[deer] = AnimalState.Walking;
     sim.animals.targetX[deer] = 21.5;
     sim.animals.targetY[deer] = 19.5;
-    for (let tick = 0; tick < 50 && sim.animals.state[deer] === AnimalState.Walking; tick++) moveAnimals(sim, false);
+    for (let tick = 0; tick < 50 && sim.animals.state[deer] === AnimalState.Walking; tick++) moveNow(sim);
     expect(sim.map.kinds[tileAt(sim.map, sim.animals.x[deer]!, sim.animals.y[deer]!)]).toBe(TileKind.Grass);
     expect(sim.animals.y[deer]!).toBeGreaterThanOrEqual(21);
   });
@@ -186,7 +193,7 @@ describe('deer', () => {
     for (const state of [VillagerState.Inside, VillagerState.Dead]) {
       const { sim, deer } = deerAndVillager(21.5, 20.5, 20.5, 20.5);
       sim.villagers.state[0] = state;
-      for (let tick = 0; tick < 10; tick++) moveAnimals(sim, false);
+      for (let tick = 0; tick < 10; tick++) moveNow(sim);
       expect(sim.animals.state[deer]).toBe(AnimalState.Grazing);
     }
   });

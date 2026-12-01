@@ -3,7 +3,7 @@ import { arch, cpus, loadavg, platform, totalmem } from 'node:os';
 import { BUILDING } from '../src/sim/building';
 import { AnimalKind } from '../src/sim/animals';
 import { BUILDINGS, Building, Job } from '../src/sim/buildings';
-import { MINUTES_PER_DAY, OPENING_MINUTE, TICKS_PER_DAY, TICKS_PER_SECOND, seasonAt, tickOfDay } from '../src/sim/calendar';
+import { MINUTES_PER_DAY, OPENING_MINUTE, TICKS_PER_DAY, TICKS_PER_SECOND, dateAt, seasonAt, tickOfDay } from '../src/sim/calendar';
 import { CARRYING } from '../src/sim/carrying';
 import { dawnTick, isDawn, isNight } from '../src/sim/daylight';
 import { EATING } from '../src/sim/eating';
@@ -831,9 +831,15 @@ console.log(
     `but none on a lattice every ${STOCKPILE_SPACING} tiles, every tree and rock tile marked, up to ${SITE_GRID * SITE_GRID} house sites, ${HUT_GRID * HUT_GRID} hut sites, ${BARN_GRID * BARN_GRID} barn sites, ${LODGE_GRID * LODGE_GRID} lodge sites, ${WOODSHED_GRID * WOODSHED_GRID} woodshed sites, ${TAILOR_GRID * TAILOR_GRID} tailor's hut sites, and ${FARM_GRID * FARM_GRID} farm sites with a field of ${FIELD.width} by ${FIELD.depth} tiles each, stockpile on every other open tile, ` +
     `${WARMUP_TICKS} warm-up ticks in the spring run and ${WINTER.warmupTicks} in the winter run, then ${MEASURED_TICKS} measured ticks`,
 );
+const count = (flags: Uint8Array) => flags.reduce((sum, flag) => sum + flag, 0);
+const clock = (tick: number) => {
+  const { day, minuteOfDay } = dateAt(tick);
+  return `day ${day} ${String(Math.floor(minuteOfDay / 60)).padStart(2, '0')}:${String(minuteOfDay % 60).padStart(2, '0')}`;
+};
+
 /**
  * The night run: the tick time from the dusk the shamblers come out at to `NIGHT.afterDawn` ticks after the dawn they
- * turn back at, the largest tick at each, and what the shamblers did.
+ * turn back at, the largest tick at each and at the worst tick of the fighting, and what the shamblers did.
  */
 function measureNight(): boolean {
   const { size } = NIGHT;
@@ -856,22 +862,61 @@ function measureNight(): boolean {
   let besideCampAtDawn = 0;
   let fellAt = -1;
   let mostLiving = 0;
+  const { villagers, tally } = sim;
+  const attacked = new Uint8Array(VILLAGER_ROWS);
+  const wounded = new Uint8Array(VILLAGER_ROWS);
+  const killedBefore = tally.killed;
+  const shamblersKilledBefore = tally.shamblersKilled;
+  let worstTick = -1;
+  let worstMs = 0;
+  let worstShamblerBlows = 0;
+  let worstFists = 0;
+  let worstDeaths = 0;
+  let worstShamblersKilled = 0;
+  let worstFighting = 0;
   const heapBefore = fullGC();
   for (let tick = 0; tick < measured; tick++) {
     if (isDawn(sim.tick)) {
       dawn = sim.tick;
       for (let row = 0; row < monsters.used; row++) {
-        if (monsters.state[row] !== MonsterState.Walking) continue;
+        if (monsters.state[row] !== MonsterState.Walking && monsters.state[row] !== MonsterState.Attacking) continue;
         walkingAtDawn++;
         const tile = Math.floor(monsters.y[row]!) * size + Math.floor(monsters.x[row]!);
         if (sim.flow.next[tile] === sim.flow.goal) besideCampAtDawn++;
       }
     }
+    const killed = tally.killed;
+    const shamblersKilled = tally.shamblersKilled;
     const start = performance.now();
     step(sim);
     samples[tick] = performance.now() - start;
+    const ran = sim.tick - 1;
     let living = 0;
-    for (let row = 0; row < monsters.used; row++) if (monsters.state[row] !== MonsterState.Gone) living++;
+    let shamblerBlows = 0;
+    for (let row = 0; row < monsters.used; row++) {
+      if (monsters.state[row] !== MonsterState.Gone) living++;
+      const target = monsters.target[row]!;
+      if (target < 0) continue;
+      attacked[target] = 1;
+      if (monsters.blowAt[row] !== ran) continue;
+      wounded[target] = 1;
+      shamblerBlows++;
+    }
+    let fists = 0;
+    let fighting = 0;
+    for (let id = 0; id < villagers.count; id++) {
+      if (villagers.blowAt[id] === ran) fists++;
+      if (villagers.state[id] === VillagerState.Fighting) fighting++;
+    }
+    if (shamblerBlows + fists > 0 && samples[tick]! > worstMs) {
+      worstTick = ran;
+      worstMs = samples[tick]!;
+      worstShamblerBlows = shamblerBlows;
+      worstFists = fists;
+      worstDeaths = tally.killed - killed;
+      worstShamblersKilled = tally.shamblersKilled - shamblersKilled;
+      worstFighting = fighting;
+    }
     mostLiving = Math.max(mostLiving, living);
     if (dawn >= 0 && fellAt < 0 && living === 0) fellAt = sim.tick - 1;
   }
@@ -889,7 +934,17 @@ function measureNight(): boolean {
   console.log(`  the tick the last of them fell, ${fellAt}, ${fellAt - dawn} ticks after the dawn: ${ms(fallTick)}`);
   console.log(
     `  shamblers: ${mostLiving} out at once of the ${NIGHT.strays} the night sets, among ${living} living settlers, on the ${clearTiles} tiles of the ring that the rule keeping ${CLEAR_OF} tiles clear of every settler and building leaves of its ${ringTiles} with a walk to the camp; ` +
-      `the alarm at tick ${monsters.alarmAt}, ${monsters.alarmAt - dusk} ticks after the dusk; at the dawn ${walkingAtDawn} turned back, ${besideCampAtDawn} of them standing beside the camp`,
+      `the alarm at tick ${monsters.alarmAt}, ${monsters.alarmAt - dusk} ticks after the dusk; at the dawn ${walkingAtDawn} turned back, walking or attacking, ${besideCampAtDawn} of them standing beside the camp`,
+  );
+  console.log(
+    `  the fighting: ${count(attacked)} settlers attacked (held as a target at least once), ${count(wounded)} wounded (took a blow), ${tally.killed - killedBefore} killed by shamblers; ` +
+      `${tally.shamblersKilled - shamblersKilledBefore} shamblers killed by fists`,
+  );
+  console.log(
+    worstTick < 0
+      ? '  the worst fighting tick: no blow landed'
+      : `  the worst fighting tick, the largest of those with a blow, tick ${worstTick} at ${clock(worstTick)}, ${worstTick - dusk} ticks after the dusk: ${ms(worstMs)}; ` +
+          `in it ${worstShamblerBlows} shambler blows and ${worstFists} blows of fists, ${worstDeaths} settlers killed, ${worstShamblersKilled} shamblers killed, ${worstFighting} settlers fighting`,
   );
   console.log(`  heap growth across the measured ticks, after a full collection at each end: ${heapGrowth} bytes`);
   console.log(`  p99 against the ${LIMIT_MS} ms limit: ${p99 < LIMIT_MS ? 'PASS' : 'FAIL'}, ${((p99 / BUDGET_AT_8X_MS) * 100).toFixed(1)}% of the ${BUDGET_AT_8X_MS} ms tick at 8x; setup ${ms(setupMs)}`);
