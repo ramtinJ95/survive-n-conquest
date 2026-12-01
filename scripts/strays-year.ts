@@ -8,30 +8,21 @@
 // Then, for each such night, whom the strays attacked, every blow, the wounds at dawn, the deaths, how each stray ended,
 // and who slept at the camp; and the year's deaths and wounds. `--house` plays the first night a stray attacked a
 // household that slept at the camp twice, as it fell and with that household given a house by an extra order.
-// `--levy` prints the levy instead, and takes no `--food`. It plays the year three ways: as ordered; with a spearmaker's
-// hut ordered as `scripts/spears-year.ts` orders it, at 08:00 on day 7 by the camp's stockpile; and with that hut and the
-// bell, rung before the step after each night's alarm and again before the step of the next dawn to dismiss the levy.
-// The first table gives each night with a stray in each way: the alarm, the bell, the men called, the spears they held
-// at the bell and at the dawn, the spears in the huts, the levied men at the camp at the dawn, the shamblers killed and
-// by whom, the wounds, the deaths, and how each stray ended. The second gives the work the levy costs. Each day from the
-// first dawn after the hut stands in the way with the hut and no bell is played again from that dawn with the bell rung
-// at the dawn and at the next dawn, and for each workplace it prints the ticks its workers held a task of their job's
-// work and the units that work brought in or made, both ways. Then, for each bell of the third way, the called men's
-// worker ticks from the bell to the dawn and on the day after, and how long after the dawn each began work, against the
-// same men in the way with no bell. The third gives each log the hut took, the stockpile or ground it came off, the tree
-// it was felled from and the order that marked that tree, with the hut and no bell and with the bell. The last gives the
-// year's totals in each way: deaths by cause, wounds, shamblers killed, spears and firewood made, and the levy's man-hours.
+// `--levy` prints the levy instead, and takes no `--food`. It plays the first two years the ways `LEVY_WAYS` states: no
+// levy; the bell at each alarm, dismissed at the next dawn; that bell and a spearmaker's hut on the first morning of
+// autumn with its own trees and its exemption; and that hut without them. For each way it prints every night with a
+// stray, each year's counts, and where the hut's logs came from.
 import { ageAt } from '../src/sim/aging';
 import { BUILDINGS, Building, Job } from '../src/sim/buildings';
-import { MINUTES_PER_DAY, TICKS_PER_DAY, TICKS_PER_SECOND, dayIndexAt, seasonAt } from '../src/sim/calendar';
-import { VILLAGER_HEALTH } from '../src/sim/combat';
+import { TICKS_PER_DAY, TICKS_PER_SECOND, dayIndexAt, seasonAt } from '../src/sim/calendar';
+import { LEVY_GROUND, VILLAGER_HEALTH } from '../src/sim/combat';
 import { isDawn, isNight } from '../src/sim/daylight';
 import { GATHERING, LOGS_PER_TREE, STONE_PER_ROCK } from '../src/sim/gathering';
 import { Good } from '../src/sim/goods';
 import { NO_HOME } from '../src/sim/households';
 import { MonsterState, SHAMBLER_STEP, type Side, campSide, straysOn } from '../src/sim/monsters';
 import { generateMap } from '../src/sim/mapgen';
-import { type Sex, nameOf } from '../src/sim/names';
+import { Sex, nameOf } from '../src/sim/names';
 import { type Command, SETTLERS, type Sim, type Tally, applyCommand, createSim, step } from '../src/sim/sim';
 import { Cause, Leave, NO_TASK, VILLAGER_ROWS, VillagerState } from '../src/sim/villagerState';
 import { SIDE_WORDS } from '../src/ui/news';
@@ -44,13 +35,14 @@ import { FETCHING_KILL, HUNTING } from '../src/sim/hunting';
 import { FORAGING } from '../src/sim/foraging';
 import { jobOf } from '../src/sim/jobs';
 import { tileAt } from '../src/sim/map';
-import { MAX_SITES, SiteState } from '../src/sim/orders';
+import { SiteState, SiteSwitch, switchedOn } from '../src/sim/orders';
+import { CAMP_STORE, SPEARMAKER_SPEAR_LIMIT, fireOf } from '../src/sim/stores';
 import { SUPPLYING } from '../src/sim/supplying';
 import { TASK_KINDS, type TaskKind } from '../src/sim/tasks';
 import { WORKSHOP } from '../src/sim/workshops';
 import { chopNearest, nearestAnchor, quarryNearest } from './firewood-years';
 import { play, table, when, yearsEnd } from './settlement-years';
-import { AUTUMN_MORNING, placeHut } from './spears-year';
+import { AUTUMN_MORNING, HUT_TREES, placeHut } from './spears-year';
 
 interface Stray {
   readonly row: number;
@@ -123,6 +115,8 @@ const DOING_WORDS: Record<number, string> = {
   [VillagerState.Inside]: 'inside',
   [VillagerState.Fighting]: 'fighting at the camp',
   [VillagerState.Fleeing]: 'walking away at the camp',
+  [VillagerState.Marching]: 'marching in the levy',
+  [VillagerState.Standing]: 'standing in the levy',
 };
 const CAUSE_WORDS: Record<number, string> = { [Cause.Hunger]: 'starved', [Cause.Cold]: 'froze', [Cause.OldAge]: 'old age', [Cause.Shambler]: 'killed by a shambler' };
 const hunting = (state: number) => state === MonsterState.Walking || state === MonsterState.Attacking;
@@ -465,26 +459,98 @@ const JOB_WORK: Record<Job, JobWork> = {
   [Job.Spearmaker]: { kinds: [WORKSHOP], units: [['made', 'spears made']] },
 };
 
-/** The three ways the levy measurement plays the year. */
-const LEVY_WAYS = {
-  none: { title: 'as ordered', hut: false, bell: false },
-  hut: { title: "the spearmaker's hut, no bell", hut: true, bell: false },
-  bell: { title: "the hut and the bell at each night's alarm", hut: true, bell: true },
-} as const;
-type LevyWay = keyof typeof LEVY_WAYS;
+interface LevyWayRule {
+  readonly title: string;
+  readonly rule: string;
+  readonly bell: boolean;
+  readonly hut: boolean;
+  /** Whether the spearmaker's hut is exempted from the levy at the first tick it stands. */
+  readonly exempt: boolean;
+  /** Whether the trees nearest the camp center are marked for the hut's logs and spears with the hut. */
+  readonly trees: boolean;
+}
 
-/** The work counts of a run at the start of a tick, before its step. Each counts from the first tick. */
-interface Counts {
-  /** By site slot + 1, 0 for settlers without a job: the ticks a worker held a task of its job's work. */
-  readonly ticks: Float64Array;
-  /** By `${slot + 1} ${tally count}`: the units its workers brought in or made. */
+const BELL_RULE =
+  "The bell rings once the step of a night's alarm ends, before the next step, and rings again before the step of the next dawn, which dismisses the levy. " +
+  'It is never rung at any other tick.';
+const HUT_RULE =
+  `At ${when(AUTUMN_MORNING)}, the first morning of autumn, a spearmaker's hut is placed on the anchor the rules accept nearest the middle of the camp's stockpile, as \`scripts/spears-year.ts\` places it. ` +
+  'Its place is filled as `fillPlaces` fills it when the hut stands.';
+
+const LEVY_WAYS = {
+  none: { title: 'no levy', rule: 'The bell is never rung. No spearmaker\'s hut.', bell: false, hut: false, exempt: false, trees: false },
+  fists: { title: 'the bell at each alarm', rule: `${BELL_RULE} No spearmaker's hut, so the men fight with fists.`, bell: true, hut: false, exempt: false, trees: false },
+  spears: {
+    title: 'the bell and spears',
+    rule:
+      `${BELL_RULE} ${HUT_RULE} At the same minute, chop orders mark the ${HUT_TREES} trees nearest the camp center for its ${BUILDINGS[Building.Spearmaker].needs[Good.Log]} logs and ${SPEARMAKER_SPEAR_LIMIT} spears, as \`scripts/spears-year.ts\` marks them. ` +
+      'At the first tick the hut stands, it is exempted from the levy. No other building is exempt.',
+    bell: true,
+    hut: true,
+    exempt: true,
+    trees: true,
+  },
+  bare: {
+    title: 'the bell and spears, no exemption, no chop orders',
+    rule: `${BELL_RULE} ${HUT_RULE} No building is exempt and no tree is marked for the hut, so its spearmaker is levied and its logs come off the stockpiles of the year's own chop orders.`,
+    bell: true,
+    hut: true,
+    exempt: false,
+    trees: false,
+  },
+} as const satisfies Record<string, LevyWayRule>;
+type LevyWay = keyof typeof LEVY_WAYS;
+const WAYS = Object.keys(LEVY_WAYS) as LevyWay[];
+const YEAR_ENDS = [yearsEnd(1), yearsEnd(2)] as const;
+const yearOf = (tick: number) => (tick < YEAR_ENDS[0] ? 0 : 1);
+
+interface YearEnd {
+  /** By `${slot + 1} ${tally count}`, 0 for settlers without a job: the units the workers of that place brought in or made. */
   readonly units: Map<string, number>;
-  /** By villager: the ticks it held a task of its job's work. */
-  readonly byMan: Int32Array;
   readonly tally: Tally;
-  /** Man-ticks of levied men, and those of them by day. */
-  readonly levy: number;
-  readonly levyByDay: number;
+  readonly living: number;
+  readonly hutSpears: number;
+  readonly groundSpears: number;
+  /** The living, by name, age and job. */
+  readonly people: string;
+}
+
+/** What one year of one way counts, tick by tick. */
+interface LevyYear {
+  /** Levied man-ticks, those of them by day, and by the workplace index of each man, slot + 1 or 0 without a job. */
+  levy: number;
+  levyByDay: number;
+  readonly byPlace: Map<number, number>;
+  /** Ticks of the night in which a settler not levied held a task of its job's work. */
+  nightWork: number;
+  /** Shamblers' blows on settlers, those by day, and the settlers they struck. */
+  blows: number;
+  blowsByDay: number;
+  readonly wounded: Set<number>;
+  /** Meals levied men ate from the camp's store, and those they missed there. */
+  campMeals: number;
+  campMissed: number;
+  /** Levied men whose night was never judged at the camp by the dawn that dismissed them. */
+  unjudged: number;
+  /** Nights the camp's fire burnt for levied men alone, the firewood it took, and nights levied men shared it with the camp's sleepers. */
+  levyFires: number;
+  levyFirewood: number;
+  sharedFires: number;
+  /** Spears levied men took from a hut, and those that fell to the ground with a man who held one. */
+  taken: number;
+  dropped: number;
+}
+
+const emptyYear = (): LevyYear => ({
+  levy: 0, levyByDay: 0, byPlace: new Map(), nightWork: 0, blows: 0, blowsByDay: 0, wounded: new Set(), campMeals: 0, campMissed: 0, unjudged: 0, levyFires: 0, levyFirewood: 0, sharedFires: 0, taken: 0, dropped: 0,
+});
+
+/** A night at the camp: the year of its dusk, the settlers not levied and the levied men judged there, and the firewood its fire took. */
+interface CampNight {
+  readonly year: number;
+  sleepers: number;
+  levied: number;
+  firewood: number | null;
 }
 
 /** One ringing of the bell that called the levy, and the dawn that dismissed it. */
@@ -493,14 +559,10 @@ interface Call {
   readonly bell: number;
   readonly men: readonly number[];
   readonly armed: number;
-  readonly hutSpears: number;
+  /** The first tick every living levied man stood or fought at the camp, or -1. */
+  assembled: number;
   dawn: number;
-  /** At the dawn, before the bell dismissed it: the levy's own count of spears, the levied men who hold one, and those standing or fighting at the camp. */
   armedAtDawn: number;
-  spearsAtDawn: number;
-  atCampAtDawn: number;
-  hutSpearsAtDawn: number;
-  menAtDawn: readonly number[];
 }
 
 /** A log that reached the spearmaker's hut: for its building or for a spear. */
@@ -513,17 +575,21 @@ interface HutLog {
 }
 
 interface LevyRun {
+  readonly way: LevyWay;
   readonly sim: Sim;
+  /** The time nobody lived any more, or null. */
+  readonly over: string | null;
   readonly seen: ReturnType<typeof observe>;
-  readonly counts: Map<number, Counts>;
-  readonly dawns: readonly number[];
+  /** At the end of each year, by `YEAR_ENDS`, or when nobody lived any more for a year the run did not reach. */
+  readonly counts: readonly YearEnd[];
+  readonly years: readonly LevyYear[];
+  readonly calls: readonly Call[];
   readonly hutBuilt: number;
   readonly hutSlot: number;
-  readonly calls: readonly Call[];
-  /** By dawn tick: the first tick each villager held a task of its job's work from that dawn, or -1. */
-  readonly firstWork: Map<number, Int32Array>;
-  /** The spears in the spearmaker's huts at the start of each bell tick, the tick after an alarm, and of each dawn. */
-  readonly hutSpears: Map<number, number>;
+  /** Each villager who held the hut's place, with the tick it first held it. */
+  readonly spearmakers: Map<number, number>;
+  /** By stray: the first tick it hunted within `LEVY_GROUND` of the camp center. */
+  readonly onGround: Map<Stray, number>;
   readonly hutLogs: readonly HutLog[];
   /** Each tree marked for felling, in the order its mark was given, and the order that marked it. */
   readonly chops: Map<number, { readonly tick: number; readonly order: string }>;
@@ -532,6 +598,23 @@ interface LevyRun {
 const spearsInHuts = (sim: Sim) => sim.stores.held[Good.Spear - 1]!.reduce((total, units) => total + units, 0);
 const isHut = (sim: Sim, slot: number) => slot >= 0 && sim.orders.sites.kind[slot] === Building.Spearmaker && sim.orders.sites.state[slot] !== SiteState.Free;
 const atCampNow = (state: number) => state === VillagerState.Standing || state === VillagerState.Fighting;
+
+function peopleOf(sim: Sim): string {
+  const v = sim.villagers;
+  const out: string[] = [];
+  for (let id = 0; id < v.count; id++) {
+    if (v.state[id] === VillagerState.Dead) continue;
+    const slot = v.workplace[id]!;
+    out.push(`${who(sim, id, sim.tick)}, ${v.child[id] ? 'a child' : slot < 0 ? 'no job' : BUILDINGS[sim.orders.sites.kind[slot] as Building].name}`);
+  }
+  return out.join('; ') || 'nobody';
+}
+
+function spearsOnGround(sim: Sim): number {
+  let units = 0;
+  for (let tile = 0; tile < sim.map.stackGood.length; tile++) if (sim.map.stackGood[tile] === Good.Spear) units += sim.map.stackSize[tile]!;
+  return units;
+}
 
 function workOf(sim: Sim, id: number): JobWork | null {
   const task = sim.villagers.task[id]!;
@@ -576,6 +659,8 @@ function probe(log: () => readonly string[]) {
   const felled: number[] = [];
   const marks: { readonly tile: number; readonly tick: number }[] = [];
   const hutLogs: HutLog[] = [];
+  /** The villagers who took a spear in the step, until the caller clears it. */
+  const armed: number[] = [];
   const restore: (() => void)[] = [];
   const lay = (tile: number, tree: number) => (lying.get(tile) ?? lying.set(tile, []).get(tile)!).push(tree);
   const pick = (sim: Sim, tile: number) => {
@@ -601,7 +686,9 @@ function probe(log: () => readonly string[]) {
       const [held, from, to, store] = [v.carried[id]!, v.taskTile[id]!, v.destination[id]!, v.toStore[id]!];
       const before = job.units.map(([count]) => sim.tally[count]);
       const fell = sim.tally.felled;
+      const weapon = v.weapon[id];
       const done = work(sim, id);
+      if (weapon !== Good.Spear && v.weapon[id] === Good.Spear) armed.push(id);
       job.units.forEach(([count], i) => {
         const gained = sim.tally[count] - before[i]!;
         if (gained !== 0) units.set(`${slot + 1} ${count}`, (units.get(`${slot + 1} ${count}`) ?? 0) + gained);
@@ -648,102 +735,141 @@ function probe(log: () => readonly string[]) {
     }
     return out;
   };
-  return { units, hutLogs, after, chops, restore: () => restore.forEach((r) => r()) };
+  return { units, hutLogs, armed, after, chops, restore: () => restore.forEach((r) => r()) };
 }
 
-/**
- * Plays the year one of the levy's ways. With the bell, it rings before the step after each alarm and again before
- * the step of the next dawn. With `standFrom`, the dawn of a measured day, it also rings before that dawn's step, or
- * the levy stands on from the night before, and is dismissed at the next dawn. `marks` are further ticks to count at.
- */
-function playLevy(way: LevyWay, { standFrom = -1, until = yearsEnd(1), marks = [] as readonly number[] } = {}): LevyRun {
-  const { hut, bell } = LEVY_WAYS[way];
+/** Plays the two years one of the levy's ways, and counts each year of it tick by tick. */
+function playLevy(way: LevyWay): LevyRun {
+  const rule: LevyWayRule = LEVY_WAYS[way];
   const seen = observe();
-  const counts = new Map<number, Counts>();
-  const marked = new Set([...marks, until]);
-  const dawns: number[] = [];
-  const firstWork = new Map<number, Int32Array>();
-  const hutSpears = new Map<number, number>();
+  const counts: YearEnd[] = [];
+  const years = YEAR_ENDS.map(emptyYear);
   const calls: Call[] = [];
-  const ticks = new Float64Array(MAX_SITES + 1);
-  const byMan = new Int32Array(VILLAGER_ROWS);
-  let first: Int32Array | null = null;
-  let levy = 0;
-  let levyByDay = 0;
+  const spearmakers = new Map<number, number>();
+  const onGround = new Map<Stray, number>();
   let hutBuilt = -1;
   let hutSlot = -1;
   let log: readonly string[] = [];
+  let last: { readonly state: Uint8Array; readonly leave: Uint8Array; readonly judged: Uint8Array; readonly missed: Uint8Array; readonly weapon: Uint8Array } | null = null;
+  let dismissedThisDawn: readonly number[] = [];
+  let night: CampNight = { year: 0, sleepers: 0, levied: 0, firewood: null };
+  const closeNight = () => {
+    const year = years[night.year]!;
+    if (night.firewood !== null && night.levied > 0 && night.sleepers === 0) {
+      year.levyFires++;
+      year.levyFirewood += night.firewood;
+    } else if (night.firewood !== null && night.levied > 0) year.sharedFires++;
+    night = { year: night.year, sleepers: 0, levied: 0, firewood: null };
+  };
   const probed = probe(() => log);
+  const levied = (sim: Sim) => Array.from({ length: sim.villagers.count }, (_, id) => id).filter((id) => sim.villagers.leave[id] === Leave.Levy && sim.villagers.state[id] !== VillagerState.Dead);
   const ring = (sim: Sim) => applyCommand(sim, { kind: 'ringBell' });
+  const countNow = (sim: Sim): YearEnd => ({ units: new Map(probed.units), tally: { ...sim.tally }, living: sim.living, hutSpears: spearsInHuts(sim), groundSpears: spearsOnGround(sim), people: peopleOf(sim) });
   const watch = (sim: Sim) => {
     seen.watch(sim);
     probed.after(sim);
     const tick = sim.tick - 1;
-    const v = sim.villagers;
-    for (let id = 0; id < v.count; id++) {
-      if (v.state[id] === VillagerState.Dead) continue;
-      if (v.leave[id] === Leave.Levy) {
-        levy++;
-        if (!isNight(tick)) levyByDay++;
+    const year = years[yearOf(tick)]!;
+    const dark = isNight(tick);
+    const { villagers: v, monsters } = sim;
+    if (monsters.duskAt === tick) night = { year: yearOf(tick), sleepers: 0, levied: 0, firewood: null };
+    for (let row = 0; row < monsters.used; row++) {
+      const target = monsters.target[row]!;
+      if (monsters.blowAt[row] === tick && target >= 0) {
+        year.blows++;
+        if (!dark) year.blowsByDay++;
+        year.wounded.add(target);
       }
-      if (!workOf(sim, id)) continue;
-      ticks[v.workplace[id]! + 1]! += 1;
-      byMan[id]! += 1;
-      if (first && first[id]! < 0) first[id] = tick;
     }
+    for (const stray of seen.strays) {
+      if (stray.fell >= 0 || onGround.has(stray) || !hunting(monsters.state[stray.row]!)) continue;
+      const { size } = sim.map;
+      const [cx, cy] = [(sim.flow.goal % size) + 0.5, Math.floor(sim.flow.goal / size) + 0.5];
+      if (Math.hypot(monsters.x[stray.row]! - cx, monsters.y[stray.row]! - cy) <= LEVY_GROUND) onGround.set(stray, tick);
+    }
+    for (let id = 0; id < v.count; id++) {
+      const died = v.state[id] === VillagerState.Dead;
+      if (died && (!last || last.state[id] === VillagerState.Dead)) continue;
+      const tookSpear = probed.armed.includes(id);
+      if (tookSpear) year.taken++;
+      if (!died) {
+        if (v.leave[id] === Leave.Levy) {
+          year.levy++;
+          if (!dark) year.levyByDay++;
+          year.byPlace.set(v.workplace[id]! + 1, (year.byPlace.get(v.workplace[id]! + 1) ?? 0) + 1);
+        } else if (dark && workOf(sim, id)) year.nightWork++;
+        if (hutSlot >= 0 && v.workplace[id] === hutSlot && !spearmakers.has(id)) spearmakers.set(id, tick);
+      }
+      if (!last) continue;
+      if (died && (last.weapon[id] === Good.Spear || tookSpear)) year.dropped++;
+      if (last.judged[id] === 0 && v.judged[id] === 1) {
+        if (v.leave[id] === Leave.Levy || (died && last.leave[id] === Leave.Levy)) {
+          night.levied++;
+          if (v.missedMeals[id]! > last.missed[id]!) year.campMissed++;
+          else year.campMeals++;
+        } else if (died ? last.state[id] !== VillagerState.GoingIn : v.state[id] !== VillagerState.Inside) night.sleepers++;
+      }
+      if (dismissedThisDawn.includes(id) && v.missedMeals[id]! < last.missed[id]!) year.campMeals++;
+    }
+    probed.armed.length = 0;
+    if (night.firewood === null && sim.stores.burning[CAMP_STORE] === 1) night.firewood = fireOf(sim.orders, CAMP_STORE);
     const { sites } = sim.orders;
     for (let slot = 0; slot < sites.used && hutSlot < 0; slot++) if (isHut(sim, slot)) hutSlot = slot;
-    if (hutBuilt < 0 && hutSlot >= 0 && sites.state[hutSlot] === SiteState.Built) hutBuilt = tick;
+    if (hutBuilt < 0 && hutSlot >= 0 && sites.state[hutSlot] === SiteState.Built) {
+      hutBuilt = tick;
+      for (let id = 0; id < v.count; id++) if (v.workplace[id] === hutSlot) spearmakers.set(id, tick);
+      if (rule.exempt) {
+        applyCommand(sim, { kind: 'setSwitch', slot: hutSlot, switch: SiteSwitch.Exempt, on: true });
+        if (!switchedOn(sim.orders, hutSlot, SiteSwitch.Exempt)) throw new Error(`the exemption was refused at ${sim.tick}`);
+      }
+    }
+    const end = YEAR_ENDS.indexOf(sim.tick as (typeof YEAR_ENDS)[number]);
+    if (end >= 0) counts[end] = countNow(sim);
     const dawn = isDawn(sim.tick);
-    if (dawn) {
-      dawns.push(sim.tick);
-      first = new Int32Array(VILLAGER_ROWS).fill(-1);
-      firstWork.set(sim.tick, first);
+    if (dawn) closeNight();
+    dismissedThisDawn = [];
+    if (rule.bell) {
+      if (dawn && sim.levy.stands) {
+        const men = levied(sim);
+        Object.assign(calls.at(-1)!, { dawn: sim.tick, armedAtDawn: sim.levy.armed });
+        years[yearOf(sim.tick)]!.unjudged += men.filter((id) => v.judged[id] === 0).length;
+        dismissedThisDawn = men;
+        ring(sim);
+      } else if (monsters.alarmAt === tick && !sim.levy.stands) {
+        ring(sim);
+        calls.push({ alarm: tick, bell: sim.tick, men: levied(sim), armed: sim.levy.armed, assembled: -1, dawn: -1, armedAtDawn: 0 });
+      }
+      const call = calls.at(-1);
+      if (sim.levy.stands && call && call.assembled < 0) {
+        const men = levied(sim);
+        if (men.length > 0 && men.every((id) => atCampNow(v.state[id]!))) call.assembled = sim.tick;
+      }
     }
-    const alarmed = sim.monsters.alarmAt === tick;
-    if (dawn || (isNight(sim.tick) && !isNight(tick)) || marked.has(sim.tick) || (bell && alarmed)) {
-      counts.set(sim.tick, { ticks: ticks.slice(), units: new Map(probed.units), byMan: byMan.slice(), tally: { ...sim.tally }, levy, levyByDay });
-    }
-    if (alarmed || dawn) hutSpears.set(sim.tick, spearsInHuts(sim));
-    if (!bell && standFrom < 0) return;
-    const levied = () => Array.from({ length: v.count }, (_, id) => id).filter((id) => v.leave[id] === Leave.Levy && v.state[id] !== VillagerState.Dead);
-    const call = (alarm: number) => {
-      ring(sim);
-      calls.push({ alarm, bell: sim.tick, men: levied(), armed: sim.levy.armed, hutSpears: spearsInHuts(sim), dawn: -1, armedAtDawn: 0, spearsAtDawn: 0, atCampAtDawn: 0, hutSpearsAtDawn: 0, menAtDawn: [] });
-    };
-    if (sim.tick === standFrom) {
-      if (!sim.levy.stands) call(-1);
-    } else if (dawn && sim.levy.stands) {
-      const last = calls.at(-1)!;
-      const men = levied();
-      Object.assign(last, {
-        dawn: sim.tick, armedAtDawn: sim.levy.armed, spearsAtDawn: men.filter((id) => v.weapon[id] === Good.Spear).length, atCampAtDawn: men.filter((id) => atCampNow(v.state[id]!)).length, hutSpearsAtDawn: spearsInHuts(sim), menAtDawn: men,
-      });
-      ring(sim);
-    } else if (bell && alarmed && !sim.levy.stands) call(tick);
+    last = { state: v.state.slice(), leave: v.leave.slice(), judged: v.judged.slice(), missed: v.missedMeals.slice(), weapon: v.weapon.slice() };
   };
-  const extra = hut ? [{ at: AUTUMN_MORNING, label: "spearmaker's hut", give: placeHut }] : [];
+  const extra = rule.hut ? [{ at: AUTUMN_MORNING, label: "spearmaker's hut", give: (sim: Sim) => [...placeHut(sim), ...(rule.trees ? chopNearest(HUT_TREES)(sim) : [])] }] : [];
   let sim: Sim;
   try {
-    const run = play({ hour: 8, ticks: until, farmsFrom: 2, watch, extra, log: true });
+    const run = play({ hour: 8, ticks: YEAR_ENDS[1], farmsFrom: 2, watch, extra, log: true });
     sim = run.sim;
     log = run.log;
   } finally {
     probed.restore();
   }
-  return { sim, seen, counts, dawns, hutBuilt, hutSlot, calls, firstWork, hutSpears, hutLogs: probed.hutLogs, chops: probed.chops() };
+  closeNight();
+  for (let i = 0; i < YEAR_ENDS.length; i++) counts[i] ??= countNow(sim);
+  return { way, sim, over: sim.over ? when(sim.tick) : null, seen, counts, years, calls, hutBuilt, hutSlot, spearmakers, onGround, hutLogs: probed.hutLogs, chops: probed.chops() };
 }
 
 const hours = (ticks: number) => ((ticks * 24) / TICKS_PER_DAY).toFixed(1);
-const minutes = (ticks: number) => Math.round((ticks * MINUTES_PER_DAY) / TICKS_PER_DAY);
 const named = (sim: Sim, id: number) => nameOf(sim.villagers.sex[id] as Sex, sim.villagers.name[id]!);
-const nightOf = (run: LevyRun, dusk: number) => run.seen.nights.find((n) => n.dusk === dusk);
-/** The first tick of the night after a tick of the day. */
-const duskAfter = (tick: number) => {
+const clockOf = (tick: number) => when(tick).split(' ')[2]!;
+const nextDawn = (tick: number) => {
   let t = tick;
-  while (!isNight(t)) t++;
+  while (!isDawn(t)) t++;
   return t;
 };
+const nightName = (night: Night) => `${when(night.dusk).split(' ').slice(0, 2).join(' ')} ${night.season.toLowerCase()}`;
 
 /** How a stray ended, with the blow that killed it. */
 function strayEnd(sim: Sim, stray: Stray, night: Night): string {
@@ -752,17 +878,17 @@ function strayEnd(sim: Sim, stray: Stray, night: Night): string {
     const by = blow ? `${named(sim, blow.villager)}, ${blow.levied ? 'levied' : 'not levied'}, with ${blow.spear ? 'a spear' : 'fists'}` : 'a blow the night did not record';
     return `killed at ${when(stray.fell)}, ${stray.fellAt.toFixed(1)} tiles from the center, by ${by}`;
   }
-  if (stray.turned >= 0 && stray.fell >= 0) return `turned back at ${when(stray.turned)}, fell in the daylight at ${when(stray.fell)}`;
-  if (stray.turned >= 0) return `turned back at ${when(stray.turned)}, out at the run's end`;
+  if (stray.turned >= 0 && stray.fell >= 0) return `turned back at ${clockOf(stray.turned)}, fell in the daylight at ${clockOf(stray.fell)}`;
+  if (stray.turned >= 0) return `turned back at ${clockOf(stray.turned)}, out at the run's end`;
   return "out at the run's end";
 }
 
 function killsOf(night: Night): string {
   const kills = night.blows.filter((b) => b.onShambler && b.healthAfter === 0);
   if (kills.length === 0) return '0';
-  const spear = kills.filter((b) => b.levied && b.spear).length;
-  const fists = kills.filter((b) => b.levied && !b.spear).length;
-  return `${kills.length}: ${spear} by levied men with a spear, ${fists} by levied men with fists, ${kills.length - spear - fists} by others`;
+  const spear = kills.filter((b) => b.spear).length;
+  const levy = kills.filter((b) => b.levied).length;
+  return `${kills.length}: ${levy} by levied men, ${spear} with a spear`;
 }
 
 function woundsOf(sim: Sim, night: Night): string {
@@ -771,247 +897,211 @@ function woundsOf(sim: Sim, night: Night): string {
   return [...struck].map(([id, health]) => `${named(sim, id)} to ${health}`).join(', ') || 'none';
 }
 
-function nightsTable(runs: Record<LevyWay, LevyRun>): string[] {
-  const nights = runs.bell.seen.nights.filter((n) => strayOf(runs.bell.seen.strays, n).length > 0);
+function attackedOf(sim: Sim, night: Night): string {
+  const seen = new Set<number>();
+  const out: string[] = [];
+  for (const a of night.attacks) {
+    if (seen.has(a.victim)) continue;
+    seen.add(a.victim);
+    out.push(`${named(sim, a.victim)} (${DOING_WORDS[a.doing]})`);
+  }
+  return out.join(', ') || 'nobody';
+}
+
+/** The night's fight: the blows from the first to the last, how long that takes at 1×, and how long after the alarm it starts. */
+function fightOf(night: Night, alarm: number): string {
+  if (night.blows.length === 0) return 'none';
+  const first = night.blows[0]!.tick;
+  const lastBlow = night.blows.at(-1)!.tick;
+  const after = alarm >= 0 ? `, ${seconds(first - alarm)} s after the alarm` : '';
+  return `${night.blows.length} blows (${night.blows.filter((b) => !b.onShambler).length} by shamblers), ${clockOf(first)} to ${clockOf(lastBlow)}: ${seconds(lastBlow - first)} s at 1×${after}`;
+}
+
+function nightsTable(run: LevyRun): string[] {
+  const { sim, seen } = run;
+  const { size } = sim.map;
   const rows: (string | number)[][] = [];
-  for (const each of nights) {
-    for (const way of Object.keys(LEVY_WAYS) as LevyWay[]) {
-      const run = runs[way];
-      const night = nightOf(run, each.dusk);
-      if (!night) continue;
-      const strays = strayOf(run.seen.strays, night);
-      const alarm = strays.find((s) => s.alarm >= 0)?.alarm ?? -1;
-      const call = run.calls.find((c) => c.alarm >= night.dusk && c.alarm < (night.dawn >= 0 ? night.dawn : Infinity));
-      const spearsInHut = (tick: number) => (LEVY_WAYS[way].hut ? (run.hutSpears.get(tick) ?? '-') : '-');
-      const killed = night.deaths.filter((d) => d.cause === Cause.Shambler);
-      rows.push([
-        `day ${night.day} ${night.season}`,
-        LEVY_WAYS[way].title,
-        alarm >= 0 ? at(alarm) : 'none',
-        call ? at(call.bell) : '-',
-        call ? call.men.length : '-',
-        call ? `${call.armed} / ${call.armedAtDawn} (${call.spearsAtDawn} levied men hold one)` : '-',
-        `${alarm >= 0 ? spearsInHut(alarm + 1) : '-'} / ${night.dawn >= 0 ? spearsInHut(night.dawn) : '-'}`,
-        call ? `${call.atCampAtDawn} of ${call.menAtDawn.length}` : '-',
-        killsOf(night),
-        woundsOf(run.sim, night),
-        killed.map((d) => named(run.sim, d.id)).join(', ') || 'none',
-        deathWords(night),
-        strays.map((s) => strayEnd(run.sim, s, night)).join('; '),
-      ]);
-    }
+  for (const night of seen.nights) {
+    const strays = strayOf(seen.strays, night);
+    if (strays.length === 0) continue;
+    const alarm = strays.find((s) => s.alarm >= 0)?.alarm ?? -1;
+    const dawn = night.dawn >= 0 ? night.dawn : nextDawn(YEAR_ENDS[1]);
+    const call = run.calls.find((c) => c.alarm >= night.dusk && c.alarm < dawn);
+    const reach = (s: Stray) => {
+      const ground = run.onGround.get(s);
+      const camp = s.arrived >= 0 ? `at the camp ${clockOf(s.arrived)}` : `would reach the camp ${clockOf(s.wouldArrive)}`;
+      return `${ground !== undefined ? `on the ground ${clockOf(ground)}` : 'never on the ground'}, ${camp}`;
+    };
+    const levy = call
+      ? `bell ${clockOf(call.bell)}, ${call.men.length} men, ${call.armed} / ${call.armedAtDawn} spears at the bell / dawn, ${call.assembled >= 0 ? `all at the camp ${clockOf(call.assembled)}` : 'never all at the camp'}`
+      : '-';
+    rows.push([
+      nightName(night),
+      strays.map((s) => `${SIDE_WORDS[s.side]}, (${s.tile % size}, ${Math.floor(s.tile / size)}), ${s.distance.toFixed(1)} tiles`).join('; '),
+      alarm >= 0 ? `${alarm} (${clockOf(alarm)})` : 'none',
+      strays.map(reach).join('; '),
+      alarm >= 0 ? `${seconds(Math.min(...strays.map((s) => (s.arrived >= 0 ? s.arrived : s.wouldArrive))) - alarm)} s / ${seconds(dawn - alarm)} s` : '-',
+      levy,
+      attackedOf(sim, night),
+      woundsOf(sim, night),
+      night.deaths.map((d) => `${named(sim, d.id)}, ${CAUSE_WORDS[d.cause]}`).join('; ') || 'none',
+      killsOf(night),
+      fightOf(night, alarm),
+      strays.map((s) => strayEnd(sim, s, night)).join('; '),
+    ]);
   }
   return table(
-    ['night', 'way', 'alarm', 'bell', 'men called', 'spears held at the bell / at the dawn', 'spears in the huts at the bell / at the dawn', 'levied men at the camp at the dawn', 'shamblers killed', 'wounded, to health', 'killed by a shambler', 'deaths, dusk to dawn', 'how the stray ended'],
+    ['night', 'stray: side, tile, distance', 'alarm', 'the stray on the levy\'s ground / at the camp', 'alarm to the camp / to the dawn, at 1×', 'the levy', 'attacked (doing on the tick before)', 'wounded, to health', 'died, dusk to dawn', 'shamblers killed', 'the fight', 'how the stray ended'],
     rows,
   );
 }
 
-/** Every workplace slot that stands at `tick` in either run, and 0 for the settlers without a job, as `Counts` indexes them. */
-function workplacesAt(runs: readonly Sim[]): number[] {
-  const slots = new Set<number>([0]);
-  for (const sim of runs) {
-    const { sites } = sim.orders;
-    for (let slot = 0; slot < sites.used; slot++) if (sites.state[slot] === SiteState.Built && BUILDINGS[sites.kind[slot] as Building].places > 0) slots.add(slot + 1);
-  }
-  return [...slots].sort((a, b) => a - b);
-}
-
-const placeName = (sim: Sim, index: number) => (index === 0 ? 'settlers without a job' : `${BUILDINGS[sim.orders.sites.kind[index - 1] as Building].name} ${index - 1}`);
+const placeName = (sim: Sim, index: number) => (index === 0 ? 'without a job' : `${BUILDINGS[sim.orders.sites.kind[index - 1] as Building].name} ${index - 1}`);
 const jobAtIndex = (sim: Sim, index: number) => (index === 0 ? Job.None : BUILDINGS[sim.orders.sites.kind[index - 1] as Building].job);
 
-function unitsIn(sim: Sim, index: number, from: Counts, to: Counts): Map<string, number> {
+/** The units of work done from one count to the next, by the words of `JOB_WORK`, over every workplace. */
+function unitsBetween(sim: Sim, from: YearEnd | null, to: YearEnd): Map<string, number> {
   const out = new Map<string, number>();
-  for (const [count, word] of JOB_WORK[jobAtIndex(sim, index)].units) out.set(word, (to.units.get(`${index} ${count}`) ?? 0) - (from.units.get(`${index} ${count}`) ?? 0));
+  for (const [key, n] of to.units) {
+    const index = Number(key.split(' ')[0]);
+    const count = key.slice(key.indexOf(' ') + 1);
+    const word = JOB_WORK[jobAtIndex(sim, index)].units.find(([c]) => c === count)?.[1] ?? count;
+    out.set(word, (out.get(word) ?? 0) + n - (from?.units.get(key) ?? 0));
+  }
   return out;
 }
 
 const unitWords = (units: Map<string, number>) => [...units].filter(([, n]) => n !== 0).map(([word, n]) => `${n} ${word}`).join(', ') || '0';
 
-/**
- * The measured days: each day from the first dawn after the spearmaker's hut stands in the run with the hut and no
- * bell to the year's end. A day runs from its dawn to the next dawn, or to the year's end on the last day.
- */
-function measuredDays(run: LevyRun): { readonly dawn: number; readonly end: number }[] {
-  const end = yearsEnd(1);
-  return run.dawns.filter((dawn) => dawn > run.hutBuilt && dawn < end).map((dawn) => ({ dawn, end: run.dawns.find((d) => d > dawn) ?? end }));
+function spearsMade(sim: Sim, from: YearEnd | null, to: YearEnd): number {
+  let made = 0;
+  for (const [key, n] of to.units) if (key.endsWith(' made') && jobAtIndex(sim, Number(key.split(' ')[0])) === Job.Spearmaker) made += n - (from?.units.get(key) ?? 0);
+  return made;
 }
 
-function dayReport(hut: LevyRun, day: { readonly dawn: number; readonly end: number }): { lines: string[]; ticksLost: number; units: Map<string, number> } {
-  const stood = playLevy('hut', { standFrom: day.dawn, until: day.end, marks: [day.end] });
-  const [a0, a1] = [stood.counts.get(day.dawn)!, stood.counts.get(day.end)!];
-  const [b0, b1] = [hut.counts.get(day.dawn)!, hut.counts.get(day.end)!];
-  const sims = [hut.sim, stood.sim];
-  let ticksLost = 0;
-  const lost = new Map<string, number>();
-  const rows = workplacesAt(sims).map((index) => {
-    const without = b1.ticks[index]! - b0.ticks[index]!;
-    const withLevy = a1.ticks[index]! - a0.ticks[index]!;
-    ticksLost += without - withLevy;
-    const ub = unitsIn(hut.sim, index, b0, b1);
-    const ua = unitsIn(stood.sim, index, a0, a1);
-    const diff = new Map([...ub].map(([word, n]) => [word, n - (ua.get(word) ?? 0)]));
-    for (const [word, n] of diff) lost.set(word, (lost.get(word) ?? 0) + n);
-    return [placeName(stood.sim, index), without, withLevy, without - withLevy, unitWords(ub), unitWords(ua), unitWords(diff)];
+function yearTable(run: LevyRun): string[] {
+  const { sim } = run;
+  const columns = YEAR_ENDS.map((_, i) => {
+    const y = run.years[i]!;
+    const from = i === 0 ? null : run.counts[i - 1]!;
+    const to = run.counts[i]!;
+    const t0 = from?.tally;
+    const delta = (count: keyof Tally) => to.tally[count] - (t0 ? t0[count] : 0);
+    const made = spearsMade(sim, from, to);
+    const carriedBack = to.hutSpears - (from?.hutSpears ?? 0) - made + y.taken;
+    const byPlace = [...y.byPlace].sort(([a], [b]) => a - b).map(([index, ticks]) => `${placeName(sim, index)} ${hours(ticks)}`).join(', ') || '-';
+    const lost = y.levyByDay === 0 && y.nightWork === 0
+      ? '0: the levy stood only by night, and no settler at home held a task of its work by night'
+      : `by day ${hours(y.levyByDay)} levied man-hours; settlers at home held a task of their work in ${y.nightWork} night ticks`;
+    return [
+      delta('starved'), delta('froze'), delta('oldAge'), delta('killed'),
+      `${y.wounded.size} settlers, ${y.blows} blows${y.blowsByDay ? `, ${y.blowsByDay} of them by day` : ', none by day'}`,
+      to.living,
+      `${hours(y.levy)}, ${hours(y.levyByDay)} of them by day`,
+      byPlace,
+      lost,
+      made,
+      `${y.taken} / ${y.dropped} / ${carriedBack}`,
+      `${to.hutSpears} / ${to.groundSpears}`,
+      `${y.campMeals} food, ${y.campMissed} meals missed there; ${y.unjudged} levied men never judged at the camp by the dawn`,
+      `${y.levyFirewood} firewood on ${y.levyFires} nights for the levy alone; ${y.sharedFires} nights shared with the camp's sleepers`,
+      unitWords(unitsBetween(sim, from, to)),
+      to.people,
+    ];
   });
-  const call = stood.calls.find((c) => c.bell === day.dawn);
-  const delta = (c0: Counts, c1: Counts, count: keyof Tally) => c1.tally[count] - c0.tally[count];
-  const lines = [
-    `### Day ${dayIndexAt(day.dawn) + 1}, ${seasonAt(day.dawn)}: ${at(day.dawn)} to ${at(day.end)}`,
-    '',
-    `The bell at the dawn called ${call!.men.length} men (${call!.men.map((id) => named(stood.sim, id)).join(', ') || 'none'}), ${call!.armed} of them with a spear, with ${call!.hutSpears} spears in the huts. ` +
-      `Levied man-hours that day: ${hours(a1.levy - a0.levy)}, ${hours(a1.levyByDay - a0.levyByDay)} of them by day. ${call!.dawn >= 0 ? `At the next dawn ${call!.atCampAtDawn} of ${call!.menAtDawn.length} levied men stood at the camp, ${call!.spearsAtDawn} with a spear.` : 'The year ended with the levy standing.'}`,
-    '',
-    ...table(['workplace', 'worker ticks, no bell', 'levy standing all day', 'lost', 'units, no bell', 'levy standing all day', 'lost'], rows),
-    '',
-    `Across the day, the levy standing all day against no bell: deaths ${delta(a0, a1, 'died')} and ${delta(b0, b1, 'died')}, shamblers killed ${delta(a0, a1, 'shamblersKilled')} and ${delta(b0, b1, 'shamblersKilled')}, ` +
-      `meals ${delta(a0, a1, 'meals')} and ${delta(b0, b1, 'meals')}, missed ${delta(a0, a1, 'missed')} and ${delta(b0, b1, 'missed')}, cold nights ${delta(a0, a1, 'coldNights')} and ${delta(b0, b1, 'coldNights')}.`,
-    '',
+  const labels = [
+    'starved', 'froze', 'old age', 'killed by a shambler', 'wounded: settlers struck, shamblers\' blows', 'living at the year\'s end', "levy's man-hours", "levy's man-hours by the man's workplace",
+    'work not done in those hours', 'spears made', 'spears taken from the huts / fallen with a dead man / carried back to a hut', 'spears in the huts / on the ground at the end', "the camp's food to the levy", "the camp's firewood to the levy", 'units of work done in the year, every workplace', "the living at the year's end",
   ];
-  return { lines, ticksLost, units: lost };
+  return table(['', 'year 1', 'year 2'], labels.map((label, i) => [label, ...columns.map((c) => c[i]!)]));
 }
 
-/** The levied men's work between the bell and the dawn and on the day after, against the same men in the run without the bell. */
-function playedTable(bell: LevyRun, hut: LevyRun): string[] {
-  const rows = bell.calls.filter((c) => c.dawn >= 0).map((c) => {
-    const dusk = duskAfter(c.dawn);
-    const sum = (run: LevyRun, from: number, to: number) => {
-      const [c0, c1] = [run.counts.get(from), run.counts.get(to)];
-      return c0 && c1 ? (from === c.bell ? c.men : c.menAtDawn).reduce((total, id) => total + c1.byMan[id]! - c0.byMan[id]!, 0) : '-';
-    };
-    const late = (run: LevyRun) => {
-      const first = run.firstWork.get(c.dawn);
-      if (!first) return '-';
-      const started = c.menAtDawn.filter((id) => first[id]! >= 0 && first[id]! < dusk).map((id) => first[id]! - c.dawn);
-      const mean = started.length ? minutes(started.reduce((a, b) => a + b, 0) / started.length) : '-';
-      return `${mean} (${started.length ? minutes(Math.max(...started)) : '-'}), ${c.menAtDawn.length - started.length} never by dusk`;
-    };
-    return [at(c.bell), at(c.dawn), c.men.length, c.menAtDawn.length, sum(bell, c.bell, c.dawn), sum(hut, c.bell, c.dawn), sum(bell, c.dawn, dusk), sum(hut, c.dawn, dusk), late(bell), late(hut)];
-  });
-  return table(
-    ['bell', 'dismissed at the dawn', 'men called', 'alive at the dawn', 'worker ticks of the men called, bell to dawn, with the bell', 'without', 'of the men alive at the dawn, dawn to dusk, with the bell', 'without', "minutes from the dawn to each one's first work, mean (latest), with the bell", 'without'],
-    rows,
-  );
+function logsReport(run: LevyRun): string[] {
+  const { size } = run.sim.map;
+  const tree = (t: number) => (t < 0 ? 'none: it lay there from the start' : `(${t % size}, ${Math.floor(t / size)})`);
+  const order = (t: number) => (t < 0 ? '-' : (run.chops.get(t)?.order ?? 'no order: never marked'));
+  const groups = new Map<string, { use: string; from: string; order: string; trees: number[]; ticks: number[] }>();
+  for (const l of run.hutLogs) {
+    const key = `${l.use}|${l.from}|${order(l.tree)}`;
+    const group = groups.get(key) ?? groups.set(key, { use: l.use, from: l.from, order: order(l.tree), trees: [], ticks: [] }).get(key)!;
+    group.trees.push(l.tree);
+    group.ticks.push(l.tick);
+  }
+  return [
+    `The hut took ${run.hutLogs.length} logs, ${run.hutLogs.filter((l) => l.use === 'build').length} to build it and ${run.hutLogs.filter((l) => l.use === 'spear').length} for spears.`,
+    '',
+    ...table(
+      ['for', 'logs', 'taken from', 'felled from the trees', 'marked by the order', 'reached the hut'],
+      [...groups.values()].map((g) => [g.use === 'build' ? 'its building' : 'spears', g.trees.length, g.from, [...new Set(g.trees)].map(tree).join(', '), g.order, g.ticks.map(when).join(', ')]),
+    ),
+  ];
 }
 
-function logsReport(runs: readonly LevyRun[], ways: readonly LevyWay[]): string[] {
-  const out: string[] = [];
-  const keyed = runs.map((run) => run.hutLogs.map((l) => `${l.use} ${l.from} ${l.tree}`).join('\n'));
-  runs.forEach((run, i) => {
-    const { size } = run.sim.map;
-    const tree = (t: number) => (t < 0 ? 'none: it lay there from the start' : `(${t % size}, ${Math.floor(t / size)})`);
-    const order = (t: number) => (t < 0 ? '-' : (run.chops.get(t)?.order ?? 'no order: never marked'));
-    const groups = new Map<string, { use: string; from: string; order: string; trees: number[]; ticks: number[] }>();
-    for (const l of run.hutLogs) {
-      const key = `${l.use}|${l.from}|${order(l.tree)}`;
-      const group = groups.get(key) ?? groups.set(key, { use: l.use, from: l.from, order: order(l.tree), trees: [], ticks: [] }).get(key)!;
-      group.trees.push(l.tree);
-      group.ticks.push(l.tick);
-    }
-    out.push(
-      `${LEVY_WAYS[ways[i]!].title}: the hut in slot ${run.hutSlot}, finished ${run.hutBuilt >= 0 ? at(run.hutBuilt) : 'never'}, took ${run.hutLogs.length} logs, ` +
-        `${run.hutLogs.filter((l) => l.use === 'build').length} to build it and ${run.hutLogs.filter((l) => l.use === 'spear').length} for spears.`,
-      '',
-      ...table(
-        ['for', 'logs', 'taken from', 'felled from the trees', 'marked by the order', 'reached the hut'],
-        [...groups.values()].map((g) => [g.use === 'build' ? 'its building' : 'spears', g.trees.length, g.from, [...new Set(g.trees)].map(tree).join(', '), g.order, g.ticks.map(when).join(', ')]),
-      ),
-      '',
-    );
-  });
-  out.push(keyed[0] === keyed[1] ? 'The bell changes none of it: the same logs, from the same places and trees, in both runs.' : 'The bell changes where the logs come from: the two tables differ.');
-  return out;
-}
-
-function yearTable(runs: Record<LevyWay, LevyRun>): string[] {
-  return table(
-    ['way', 'starved', 'froze', 'old age', 'killed by a shambler', 'settlers wounded at least once', 'shamblers killed', 'by levied men', 'spears made', 'spears in the huts / in hand at the end', 'firewood made', "levy's man-hours, all / by day", 'living at the end'],
-    (Object.keys(LEVY_WAYS) as LevyWay[]).map((way) => {
-      const { sim, seen, counts } = runs[way];
-      const t = sim.tally;
-      const end = counts.get(yearsEnd(1))!;
-      const made = (job: Job) => [...end.units].filter(([key]) => key.endsWith(' made') && jobAtIndex(sim, Number(key.split(' ')[0])) === job).reduce((total, [, n]) => total + n, 0);
-      const byLevy = seen.nights.flatMap((n) => n.blows).filter((b) => b.onShambler && b.healthAfter === 0 && b.levied).length;
-      let inHand = 0;
-      for (let id = 0; id < sim.villagers.count; id++) if (sim.villagers.state[id] !== VillagerState.Dead && sim.villagers.weapon[id] === Good.Spear) inHand++;
-      return [
-        LEVY_WAYS[way].title, t.starved, t.froze, t.oldAge, t.killed, seen.wounded.size, t.shamblersKilled, byLevy, made(Job.Spearmaker), `${spearsInHuts(sim)} / ${inHand}`, made(Job.Woodcutter),
-        `${hours(end.levy)} / ${hours(end.levyByDay)}`, sim.living,
-      ];
+function summaryTable(runs: Record<LevyWay, LevyRun>): string[] {
+  const rows = WAYS.flatMap((way) =>
+    YEAR_ENDS.map((_, i) => {
+      const run = runs[way];
+      const from = i === 0 ? null : run.counts[i - 1]!;
+      const to = run.counts[i]!;
+      const delta = (count: keyof Tally) => to.tally[count] - (from ? from.tally[count] : 0);
+      const y = run.years[i]!;
+      return [LEVY_WAYS[way].title, i + 1, delta('starved'), delta('froze'), delta('oldAge'), delta('killed'), y.wounded.size, to.living, hours(y.levy), hours(y.levyByDay), spearsMade(run.sim, from, to), delta('shamblersKilled')];
     }),
   );
+  return table(['way', 'year', 'starved', 'froze', 'old age', 'killed by a shambler', 'settlers wounded', "living at the year's end", "levy's man-hours", 'by day', 'spears made', 'shamblers killed'], rows);
 }
 
 function levyReport(): string[] {
-  const bell = playLevy('bell');
-  const marks = bell.calls.flatMap((c) => [c.bell, c.dawn]);
-  const runs: Record<LevyWay, LevyRun> = { none: playLevy('none', { marks }), hut: playLevy('hut', { marks }), bell };
+  const runs = Object.fromEntries(WAYS.map((way) => [way, playLevy(way)])) as Record<LevyWay, LevyRun>;
   const out = [
-    `The levy in the first year on seed 7, the first-year orders of stage 6, the farm rule of #67 from year 2, played three ways: ${Object.values(LEVY_WAYS).map((w) => w.title).join('; ')}.`,
-    `The hut is ordered at ${when(AUTUMN_MORNING)}, the first morning of autumn, on the anchor the rules accept nearest the camp's stockpile, as \`scripts/spears-year.ts\` orders it. ` +
-      'The bell rings before the step after each alarm and again before the step of the next dawn, which dismisses the levy.',
+    'The levy in the first two years on seed 7: the first-year orders of stage 6, the farm rule of #67 from year 2, and the rule `settle` from year 2, played four ways. Each way adds only the orders it states.',
     '',
-    '## The nights with a stray',
+    ...WAYS.map((way, i) => `${i + 1}. **${LEVY_WAYS[way].title}.** ${LEVY_WAYS[way].rule}`),
     '',
-    ...nightsTable(runs),
+    '## The two years, every way',
     '',
-    '## The work the levy costs',
-    '',
-    'Each measured day is played twice from the same state, the run with the hut and no bell, in which no man is lost to the levy: once as it is, and once with the bell rung before the step of its dawn and rung again before the step of the next dawn, which dismisses the levy. ' +
-      "A workplace's worker ticks are the ticks in which one of its workers held a task of its job's work. Its units are the tally counts its workers' work added: food foraged or hunted into a store, food cut and carried in, firewood, clothing and spears made, and for the settlers without a job trees felled, stone quarried, units stocked and delivered to sites, and buildings finished.",
-    "The measured days: each day from the first dawn after the spearmaker's hut stands in the run with the hut and no bell to the year's end. A day runs from its dawn to the next dawn, or to the year's end on the last day.",
-    '',
+    ...summaryTable(runs),
   ];
-  const days = measuredDays(runs.hut).map((day) => ({ day, ...dayReport(runs.hut, day) }));
-  for (const { lines } of days) out.push(...lines);
-  out.push(
-    ...table(
-      ['day', 'worker ticks lost', 'units lost'],
-      days.map(({ day, ticksLost, units }) => [`day ${dayIndexAt(day.dawn) + 1} ${seasonAt(day.dawn)}`, ticksLost, unitWords(units)]),
-    ),
-    '',
-    '### The levy as it plays: the bell at the alarm, dismissed at the dawn',
-    '',
-    "The levied men's worker ticks from the bell to the dawn, then from the dawn to the next dusk, against the same men in the run with the hut and no bell, which plays the same year until the first bell.",
-    '',
-    ...playedTable(bell, runs.hut),
-    '',
-    "## Where the spearmaker's hut's logs come from",
-    '',
-    ...logsReport([runs.hut, bell], ['hut', 'bell']),
-    '',
-    '## The year',
-    '',
-    ...yearTable(runs),
-  );
+  for (const way of WAYS) {
+    const run = runs[way];
+    out.push('', `## ${LEVY_WAYS[way].title}`, '', run.over ? `Nobody lived from ${run.over}.` : `${run.sim.living} living at the end of year 2.`, '');
+    if (LEVY_WAYS[way].hut) {
+      const makers = [...run.spearmakers].map(([id, tick]) => `${named(run.sim, id)} (${run.sim.villagers.sex[id] === Sex.Man ? 'a man' : 'a woman'}) from ${when(tick)}`).join(', ') || 'nobody';
+      out.push(`The hut stood in slot ${run.hutSlot} at ${run.hutBuilt >= 0 ? when(run.hutBuilt) : 'never'}${LEVY_WAYS[way].exempt ? ', exempt from that tick' : ''}. Its spearmakers: ${makers}.`, '');
+    }
+    out.push('### The nights with a stray', '', ...nightsTable(run), '', '### The years', '', ...yearTable(run));
+    if (LEVY_WAYS[way].hut) out.push('', "### Where the hut's logs came from", '', ...logsReport(run));
+  }
   return out;
 }
 
-const seen = observe();
-const sim = game(seen.watch);
 
-if (process.argv.includes('--json')) {
-  console.log(JSON.stringify({ nights: seen.nights.map((n) => ({ ...n, camp: [...n.camp] })), strays: seen.strays }, null, 1));
-} else if (LEVY) {
+if (LEVY) {
   console.log(levyReport().join('\n'));
 } else {
-  const orders = campFood === null ? 'the first-year orders of stage 6, the farm rule of #67 from year 2' : `no orders and ${campFood} food at the camp`;
-  const { nights, strays } = seen;
-  console.log(`The strays of the first year on seed 7, ${orders}. ${sim.living} living ${sim.over ? `when the settlement died out at ${when(sim.tick)}` : "at the year's end"}.`);
-  console.log(`Nights drawn from day 4: ${nights.filter(({ drawn }) => drawn > 0).length} of ${nights.filter(({ day }) => day >= 4).length} bring a stray, ${nights.reduce((sum, { drawn }) => sum + drawn, 0)} strays drawn, ${strays.length} came out.`);
-  console.log('');
-  console.log(strayTable(sim, strays).join('\n'));
-  console.log(['', '## The nights with a stray', '', ...nights.filter((n) => strayOf(strays, n).length > 0).flatMap((n) => nightReport(sim, strays, n))].join('\n'));
-  const t = sim.tally;
-  console.log(
-    [
-      '## The year',
-      '',
-      ...table(
-        ['starved', 'froze', 'old age', 'killed by a shambler', 'settlers wounded at least once', 'shamblers killed by fists', 'living at the end'],
-        [[t.starved, t.froze, t.oldAge, t.killed, seen.wounded.size, t.shamblersKilled, sim.living]],
-      ),
-    ].join('\n'),
-  );
-  if (process.argv.includes('--house')) console.log(['', ...houseReport(sim, seen)].join('\n'));
+  const seen = observe();
+  const sim = game(seen.watch);
+  if (process.argv.includes('--json')) {
+    console.log(JSON.stringify({ nights: seen.nights.map((n) => ({ ...n, camp: [...n.camp] })), strays: seen.strays }, null, 1));
+  } else {
+    const orders = campFood === null ? 'the first-year orders of stage 6, the farm rule of #67 from year 2' : `no orders and ${campFood} food at the camp`;
+    const { nights, strays } = seen;
+    console.log(`The strays of the first year on seed 7, ${orders}. ${sim.living} living ${sim.over ? `when the settlement died out at ${when(sim.tick)}` : "at the year's end"}.`);
+    console.log(`Nights drawn from day 4: ${nights.filter(({ drawn }) => drawn > 0).length} of ${nights.filter(({ day }) => day >= 4).length} bring a stray, ${nights.reduce((sum, { drawn }) => sum + drawn, 0)} strays drawn, ${strays.length} came out.`);
+    console.log('');
+    console.log(strayTable(sim, strays).join('\n'));
+    console.log(['', '## The nights with a stray', '', ...nights.filter((n) => strayOf(strays, n).length > 0).flatMap((n) => nightReport(sim, strays, n))].join('\n'));
+    const t = sim.tally;
+    console.log(
+      [
+        '## The year',
+        '',
+        ...table(
+          ['starved', 'froze', 'old age', 'killed by a shambler', 'settlers wounded at least once', 'shamblers killed by fists', 'living at the end'],
+          [[t.starved, t.froze, t.oldAge, t.killed, seen.wounded.size, t.shamblersKilled, sim.living]],
+        ),
+      ].join('\n'),
+    );
+    if (process.argv.includes('--house')) console.log(['', ...houseReport(sim, seen)].join('\n'));
+  }
 }

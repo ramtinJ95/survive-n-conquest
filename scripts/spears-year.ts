@@ -24,7 +24,8 @@ const { x0, y0, x1, y1 } = WOOD_LAYOUT.stockpile;
 const STOCKPILE_MIDDLE = [(x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2] as const;
 const HUT = BUILDINGS[Building.Spearmaker];
 const HUT_LOGS = HUT.needs[Good.Log]!;
-const TREES = Math.ceil((HUT_LOGS + SPEARMAKER_SPEAR_LIMIT / HUT.recipe!.outputs) / LOGS_PER_TREE);
+/** The trees whose logs build the hut and fill it with spears. */
+export const HUT_TREES = Math.ceil((HUT_LOGS + SPEARMAKER_SPEAR_LIMIT / HUT.recipe!.outputs) / LOGS_PER_TREE);
 /** Ticks a second at 8×. */
 const AT_8X = 8 * TICKS_PER_SECOND;
 
@@ -38,8 +39,8 @@ const WAYS = {
   none: { title: 'as ordered, no hut', extra: [] },
   hut: { title: "a spearmaker's hut by the camp's stockpile", extra: [{ at: AUTUMN_MORNING, label: "spearmaker's hut", give: placeHut }] },
   trees: {
-    title: `that hut and the ${TREES} trees nearest the camp felled for its ${HUT_LOGS} logs and ${SPEARMAKER_SPEAR_LIMIT} spears`,
-    extra: [{ at: AUTUMN_MORNING, label: "spearmaker's hut and its trees", give: (sim: Sim) => [...placeHut(sim), ...chopNearest(TREES)(sim)] }],
+    title: `that hut and the ${HUT_TREES} trees nearest the camp felled for its ${HUT_LOGS} logs and ${SPEARMAKER_SPEAR_LIMIT} spears`,
+    extra: [{ at: AUTUMN_MORNING, label: "spearmaker's hut and its trees", give: (sim: Sim) => [...placeHut(sim), ...chopNearest(HUT_TREES)(sim)] }],
   },
 } as const;
 type Way = keyof typeof WAYS;
