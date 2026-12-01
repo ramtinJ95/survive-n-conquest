@@ -10,6 +10,7 @@ export const BUILDING_WORDS: Readonly<Record<Building, { readonly title: string;
   [Building.Woodshed]: { title: 'Woodshed', noun: 'woodshed' },
   [Building.Tailor]: { title: "Tailor's hut", noun: "tailor's hut" },
   [Building.Farm]: { title: 'Farm', noun: 'farm' },
+  [Building.Spearmaker]: { title: "Spearmaker's hut", noun: "spearmaker's hut" },
 };
 
 /** What the interface calls each job, as a title, and its holders, one and many. */
@@ -20,6 +21,7 @@ export const JOB_WORDS: Readonly<Record<Job, { readonly title: string; readonly 
   [Job.Woodcutter]: { title: 'Woodcutter', one: 'a woodcutter', many: 'woodcutters' },
   [Job.Tailor]: { title: 'Tailor', one: 'a tailor', many: 'tailors' },
   [Job.Farmer]: { title: 'Farmer', one: 'a farmer', many: 'farmers' },
+  [Job.Spearmaker]: { title: 'Spearmaker', one: 'a spearmaker', many: 'spearmakers' },
 };
 
 /** The words with their first letter in capitals. */

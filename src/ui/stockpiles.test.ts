@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Building } from '../sim/buildings';
 import { Good } from '../sim/goods';
-import { SiteState, applyOrder, createOrders } from '../sim/orders';
+import { MAX_SITES, SiteState, applyOrder, createOrders } from '../sim/orders';
 import { CAMP_STORE, STORES, StoreKind } from '../sim/stores';
 import { at, mapFrom } from '../sim/testMaps';
 import { VillagerState } from '../sim/villagerState';
-import { storeTotals, jobCounts, stockpileTotals } from './stockpiles';
+import { storeTotals, jobCounts, stockpileTotals, workshopTotal } from './stockpiles';
 
 const ROWS = Array.from({ length: 12 }, () => '.'.repeat(12));
 
@@ -100,5 +100,27 @@ describe('jobCounts', () => {
     expect(jobCounts(orders, states, Int16Array.of(-1, hut, hut, -1, -1), new Uint8Array(5))).toEqual({ withJob: 2, withoutJob: 2, children: 0 });
     expect(jobCounts(orders, states, Int16Array.of(-1, -1, -1, -1, -1), new Uint8Array(5))).toEqual({ withJob: 0, withoutJob: 4, children: 0 });
     expect(jobCounts(orders, states, Int16Array.of(-1, hut, -1, -1, -1), Uint8Array.of(0, 0, 1, 1, 1)), 'a child is in neither count, and a dead one in none').toEqual({ withJob: 1, withoutJob: 1, children: 2 });
+  });
+});
+
+describe('workshopTotal', () => {
+  it("counts the spears in the finished spearmaker's huts, and no spear in a site or in a workshop that makes something else", () => {
+    const map = mapFrom(Array.from({ length: 24 }, () => '.'.repeat(24)));
+    const orders = createOrders(map);
+    const place = (building: Building, x: number, y: number) => {
+      expect(applyOrder(map, orders, { kind: 'place', building, x, y })).toMatchObject({ ok: true });
+      return orders.siteOf[at(map, x, y)]!;
+    };
+    const first = place(Building.Spearmaker, 2, 2);
+    const second = place(Building.Spearmaker, 6, 2);
+    const site = place(Building.Spearmaker, 10, 2);
+    const shed = place(Building.Woodshed, 14, 2);
+    for (const slot of [first, second, shed]) orders.sites.state[slot] = SiteState.Built;
+    const held = new Uint16Array(MAX_SITES);
+    held[first] = 12;
+    held[second] = 3;
+    held[site] = 5;
+    held[shed] = 40;
+    expect([workshopTotal(orders, held, Good.Spear), workshopTotal(orders, held, Good.Firewood)]).toEqual([15, 40]);
   });
 });

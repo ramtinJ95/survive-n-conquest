@@ -31,8 +31,6 @@ import {
   HOUSE_FIREWOOD_LIMIT,
   HOUSE_FOOD_LIMIT,
   StoreKind,
-  TAILOR_CLOTHING_LIMIT,
-  WOODSHED_FIREWOOD_LIMIT,
   limitOf,
   storeKind,
 } from '../sim/stores';
@@ -88,7 +86,7 @@ export interface Facts {
     | 'campFoodLimit'
     | 'storeInbound'
     | 'storeFirewood'
-    | 'storeClothing'
+    | 'workshopHeld'
     | 'workshopStops'
     | 'firesLastNight'
     | 'animals'
@@ -187,10 +185,15 @@ function winterNightsEnded(tick: number): number {
   return Math.max(0, Math.floor(tickOfSeason(ran) / TICKS_PER_DAY) - Number(beforeDawn));
 }
 
-export const GOOD_NAMES: Readonly<Record<Good, string>> = { [Good.None]: 'goods', [Good.Log]: 'a log', [Good.Stone]: 'stone', [Good.Food]: 'food', [Good.Firewood]: 'firewood', [Good.Hide]: 'a hide', [Good.Clothing]: 'clothing' };
+export const GOOD_NAMES: Readonly<Record<Good, string>> = { [Good.None]: 'goods', [Good.Log]: 'a log', [Good.Stone]: 'stone', [Good.Food]: 'food', [Good.Firewood]: 'firewood', [Good.Hide]: 'a hide', [Good.Clothing]: 'clothing', [Good.Spear]: 'a spear' };
 
-/** What the worker at each kind of workshop does, in words: on its way to a unit of input, carrying it in, on its way to a batch that waits, and at work on a batch, and what it says, idle, of each reason it stopped. */
+/**
+ * What the worker at each kind of workshop does, in words: on its way to a unit of input, carrying it in, on its way to
+ * a batch that waits, and at work on a batch, and what it says, idle, of each reason it stopped. `made` labels the row
+ * of the workshop's panel that counts what it holds of its output.
+ */
 interface WorkshopWords {
+  readonly made: string;
   readonly fetching: string;
   readonly carrying: string;
   readonly going: string;
@@ -200,6 +203,7 @@ interface WorkshopWords {
 
 export const WORKSHOP_WORDS: Readonly<Partial<Record<Building, WorkshopWords>>> = {
   [Building.Woodshed]: {
+    made: 'Firewood',
     fetching: 'Walking to a stockpile for a log',
     carrying: 'Carrying a log to the woodshed',
     going: 'Walking to the woodshed to split a log',
@@ -213,6 +217,7 @@ export const WORKSHOP_WORDS: Readonly<Partial<Record<Building, WorkshopWords>>> 
     },
   },
   [Building.Tailor]: {
+    made: 'Clothing',
     fetching: 'Walking to a stockpile for a hide',
     carrying: "Carrying a hide to the tailor's hut",
     going: "Walking to the tailor's hut to make clothing",
@@ -223,6 +228,20 @@ export const WORKSHOP_WORDS: Readonly<Partial<Record<Building, WorkshopWords>>> 
       [Stop.NoInput]: `Idle, no hide in a stockpile within ${BUILDINGS[Building.Tailor].reach} tiles of the tailor's hut`,
       [Stop.ForSites]: 'Idle, the building sites need the hides',
       [Stop.NotStocked]: 'Idle, no hide carried to a stockpile yet',
+    },
+  },
+  [Building.Spearmaker]: {
+    made: 'Spears',
+    fetching: 'Walking to a stockpile for a log',
+    carrying: "Carrying a log to the spearmaker's hut",
+    going: "Walking to the spearmaker's hut to make a spear",
+    working: 'Making a spear',
+    stops: {
+      [Stop.Working]: 'Looking for a log',
+      [Stop.Full]: "Idle, the spearmaker's hut is full",
+      [Stop.NoInput]: `Idle, no log in a stockpile within ${BUILDINGS[Building.Spearmaker].reach} tiles of the spearmaker's hut`,
+      [Stop.ForSites]: 'Idle, the building sites need the logs',
+      [Stop.NotStocked]: 'Idle, no log carried to a stockpile yet',
     },
   },
 };
@@ -546,6 +565,7 @@ const IDLE_WORDS: Readonly<Record<Job, (facts: Facts, id: number) => string>> = 
   },
   [Job.Woodcutter]: (facts, id) => workshopIdle(facts, id),
   [Job.Tailor]: (facts, id) => workshopIdle(facts, id),
+  [Job.Spearmaker]: (facts, id) => workshopIdle(facts, id),
   [Job.Farmer]: (facts, id) => farmerIdle(facts, facts.frame.workplaces[id]!),
 };
 
@@ -596,6 +616,7 @@ export const CARRIED_WORDS: Readonly<Record<Good, string>> = {
   [Good.Firewood]: '1 firewood',
   [Good.Hide]: '1 hide',
   [Good.Clothing]: '1 piece of clothing',
+  [Good.Spear]: '1 spear',
 };
 
 const builders = ({ frame }: Facts, anchor: number) => {
@@ -740,6 +761,16 @@ function workAt(facts: Facts, slot: number): string {
   return id < 0 ? ROW_WORDS.doing.nobody : doing(facts, id);
 }
 
+/** The panel of a finished workshop: a workplace's, with what its store holds of its output against its limit, and what its worker does. */
+function workshopPanel(building: Building, note: string): Panel<BuildingSelection> {
+  const { made } = WORKSHOP_WORDS[building]!;
+  const { output } = BUILDINGS[building].recipe!;
+  return workplacePanel(building, note, [
+    { label: made, read: ({ orders, frame }, { slot }) => `${frame.workshopHeld[slot]} of ${limitOf(orders, frame.campFoodLimit, slot, output)}` },
+    { label: 'Doing', read: (facts, { slot }) => workAt(facts, slot) },
+  ]);
+}
+
 /**
  * The panel of a finished workplace: what it does, who works there, and the
  * control that sets how many of its places are filled, then its own `rows`.
@@ -847,22 +878,14 @@ export const PANELS: Panels = {
     `Its hunters hunt deer within ${BUILDINGS[Building.Lodge].reach} tiles and carry the food to the nearest store with room.`,
   ),
   woodshedSite: sitePanel(Building.Woodshed),
-  woodshed: workplacePanel(
+  woodshed: workshopPanel(
     Building.Woodshed,
     `Its woodcutter carries logs from the stockpiles within ${BUILDINGS[Building.Woodshed].reach} tiles and splits each into 2 firewood.`,
-    [
-      { label: 'Firewood', read: ({ frame }, { slot }) => `${frame.storeFirewood[slot]} of ${WOODSHED_FIREWOOD_LIMIT}` },
-      { label: 'Doing', read: (facts, { slot }) => workAt(facts, slot) },
-    ],
   ),
   tailorSite: sitePanel(Building.Tailor),
-  tailor: workplacePanel(
+  tailor: workshopPanel(
     Building.Tailor,
     `Its tailor carries hides from the stockpiles within ${BUILDINGS[Building.Tailor].reach} tiles and makes 1 piece of clothing from each 2.`,
-    [
-      { label: 'Clothing', read: ({ frame }, { slot }) => `${frame.storeClothing[slot]} of ${TAILOR_CLOTHING_LIMIT}` },
-      { label: 'Doing', read: (facts, { slot }) => workAt(facts, slot) },
-    ],
   ),
   farmSite: sitePanel(Building.Farm),
   farm: workplacePanel(Building.Farm, `Its farmers sow the fields within ${BUILDINGS[Building.Farm].reach} tiles in spring and cut the crop once it is ripe.`, [
@@ -875,6 +898,11 @@ export const PANELS: Panels = {
       read: ({ frame }, { slot }) => FARM_WORDS.year(frame.workplaceBroughtInLastYear[slot]!, frame.workplaceLostLastYear[slot]!),
     },
   ]),
+  spearmakerSite: sitePanel(Building.Spearmaker),
+  spearmaker: workshopPanel(
+    Building.Spearmaker,
+    `Its spearmaker carries logs from the stockpiles within ${BUILDINGS[Building.Spearmaker].reach} tiles and makes 1 spear from each.`,
+  ),
   camp: {
     title: 'Camp',
     rows: [

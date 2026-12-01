@@ -159,7 +159,7 @@ describe("a settler's panel", () => {
         campFoodLimit: 40,
         storeInbound: new Uint16Array(STORES),
         storeFirewood: new Uint16Array(STORES),
-        storeClothing: new Uint16Array(STORES),
+        workshopHeld: new Uint16Array(MAX_SITES),
         firesLastNight: new Uint8Array(STORES),
         workshopStops: new Uint8Array(MAX_SITES),
         animals: new Float32Array(0),
@@ -767,7 +767,7 @@ function siteFacts() {
     campFoodLimit: 40,
     storeInbound: new Uint16Array(STORES),
     storeFirewood: new Uint16Array(STORES),
-    storeClothing: new Uint16Array(STORES),
+    workshopHeld: new Uint16Array(MAX_SITES),
     firesLastNight: new Uint8Array(STORES),
     workshopStops: new Uint8Array(MAX_SITES),
     animals: new Float32Array(0),
@@ -785,16 +785,17 @@ function siteFacts() {
 
 /**
  * A woodcutter and a settler without a job at the camp of an open map of 38
- * by 38 tiles, with a woodshed at (24, 12) whose one place takes the settler
- * nearest it, and a stockpile of `logs` logs at (28, 14).
+ * by 38 tiles, with a woodshed, or another workshop that takes logs, at
+ * (24, 12) whose one place takes the settler nearest it, and a stockpile of
+ * `logs` logs at (28, 14).
  */
-function woodshedSettlement(logs: number): { sim: Sim; slot: number; woodcutter: number; shed: Selection } {
+function woodshedSettlement(logs: number, building: Building = Building.Woodshed): { sim: Sim; slot: number; woodcutter: number; shed: Selection } {
   const sim = createSim(mapFrom(Array.from({ length: 38 }, () => '.'.repeat(38)), SEED), { villagers: 2, monsters: 0 });
   applyCommand(sim, { kind: 'markArea', order: 'stockpile', area: { x0: 28, y0: 14, x1: 28, y1: 14 } });
   sim.map.stackGood[at(sim.map, 28, 14)] = Good.Log;
   sim.map.stackSize[at(sim.map, 28, 14)] = logs;
   refreshStack(sim, at(sim.map, 28, 14));
-  expect(applyCommand(sim, { kind: 'place', building: Building.Woodshed, x: 24, y: 12 })).toMatchObject({ ok: true });
+  expect(applyCommand(sim, { kind: 'place', building, x: 24, y: 12 })).toMatchObject({ ok: true });
   const slot = sim.orders.siteOf[at(sim.map, 24, 12)]!;
   finishBuilding(sim, slot);
   return { sim, slot, woodcutter: workersOf(sim, slot)[0]!, shed: { kind: 'building', slot, anchor: at(sim.map, 24, 12) } };
@@ -864,6 +865,62 @@ describe("a woodshed's panel and a woodcutter's panel", () => {
     expect(readPanel({ kind: 'building', slot, anchor: at(sim.map, 24, 12) }, factsOf(sim))).toEqual({
       kind: 'woodshedSite',
       title: 'Woodshed site',
+      rows: [
+        { label: 'Logs', value: '0/6' },
+        { label: 'Work', value: 'Waiting for materials' },
+        { label: 'Builders', value: '0' },
+      ],
+    });
+  });
+});
+
+const NO_LOG_FOR_SPEARS = "Idle, no log in a stockpile within 30 tiles of the spearmaker's hut";
+
+describe("a spearmaker's hut's panel and a spearmaker's panel", () => {
+  it('says what the hut does, names its spearmaker, its spears of 12, and what the spearmaker does through a spear', () => {
+    const { sim, slot, woodcutter: spearmaker, shed: hut } = woodshedSettlement(1, Building.Spearmaker);
+    const seen = new Set<string>();
+    const doing = new Set<string>();
+    while (sim.workshops.stopped[slot] !== Stop.NoInput || sim.tally.made === 0) {
+      step(sim);
+      seen.add(settler(factsOf(sim), spearmaker));
+      doing.add(readPanel(hut, factsOf(sim)).rows.find(({ label }) => label === 'Doing')!.value);
+    }
+    expect(seen).toEqual(new Set(['Looking for a log', 'Walking to a stockpile for a log', "Carrying a log to the spearmaker's hut", 'Making a spear', NO_LOG_FOR_SPEARS]));
+    expect(doing).toEqual(seen);
+    expect(readPanel(hut, factsOf(sim))).toMatchObject({
+      kind: 'spearmaker',
+      title: "Spearmaker's hut",
+      note: 'Its spearmaker carries logs from the stockpiles within 30 tiles and makes 1 spear from each.',
+      rows: [
+        { label: 'Spearmaker', value: nameOfId(sim, spearmaker) },
+        { label: 'Places', value: '1 of 1' },
+        { label: 'Spears', value: '1 of 12' },
+        { label: 'Doing', value: NO_LOG_FOR_SPEARS },
+      ],
+    });
+    expect(readPanel({ kind: 'villager', id: spearmaker }, factsOf(sim)).rows.find(({ label }) => label === 'Job')!.value).toBe('Spearmaker');
+  });
+
+  it("says the spearmaker's hut is full at 12 spears", () => {
+    const { sim, slot, woodcutter: spearmaker, shed: hut } = woodshedSettlement(4, Building.Spearmaker);
+    sim.stores.held[Good.Spear - 1]![slot] = 11;
+    while (sim.workshops.stopped[slot] !== Stop.Full) step(sim);
+    for (let tick = 0; tick < 10; tick++) step(sim);
+    expect(settler(factsOf(sim), spearmaker)).toBe("Idle, the spearmaker's hut is full");
+    expect(readPanel(hut, factsOf(sim)).rows.filter(({ label }) => label === 'Spears' || label === 'Doing')).toEqual([
+      { label: 'Spears', value: '12 of 12' },
+      { label: 'Doing', value: "Idle, the spearmaker's hut is full" },
+    ]);
+  });
+
+  it("is the panel of a spearmaker's hut site, with its 6 logs and no stone, until the hut is finished", () => {
+    const sim = createSim(mapFrom(Array.from({ length: 38 }, () => '.'.repeat(38)), SEED), { villagers: 0, monsters: 0 });
+    expect(applyCommand(sim, { kind: 'place', building: Building.Spearmaker, x: 24, y: 12 })).toMatchObject({ ok: true });
+    const slot = sim.orders.siteOf[at(sim.map, 24, 12)]!;
+    expect(readPanel({ kind: 'building', slot, anchor: at(sim.map, 24, 12) }, factsOf(sim))).toEqual({
+      kind: 'spearmakerSite',
+      title: "Spearmaker's hut site",
       rows: [
         { label: 'Logs', value: '0/6' },
         { label: 'Work', value: 'Waiting for materials' },

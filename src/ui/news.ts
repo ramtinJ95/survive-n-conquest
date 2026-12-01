@@ -42,6 +42,7 @@ type IdleStop = typeof Stop.ForSites | typeof Stop.NotStocked | typeof Stop.NoIn
 const IDLE_DAY_WORDS: Readonly<Partial<Record<Building, { readonly none: string } & Readonly<Record<IdleStop, string>>>>> = {
   [Building.Woodshed]: { none: 'split no firewood', [Stop.ForSites]: 'sites need the logs', [Stop.NotStocked]: 'no log carried yet', [Stop.NoInput]: 'no log in reach' },
   [Building.Tailor]: { none: 'made no clothing', [Stop.ForSites]: 'sites need the hides', [Stop.NotStocked]: 'no hide carried yet', [Stop.NoInput]: 'no hide in reach' },
+  [Building.Spearmaker]: { none: 'made no spears', [Stop.ForSites]: 'sites need the logs', [Stop.NotStocked]: 'no log carried yet', [Stop.NoInput]: 'no log in reach' },
 };
 
 /** The reasons a lack of input can stop a workshop's worker: the sites only for an input some kind of building needs. */

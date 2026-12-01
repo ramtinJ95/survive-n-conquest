@@ -1,8 +1,9 @@
 import { ageOf } from './sim/aging';
+import { kindOf } from './sim/buildings';
 import { Good } from './sim/goods';
 import { type Readiness, readinessOf } from './sim/readiness';
 import type { Side } from './sim/monsters';
-import { type OrderChanges, type OrderOutcome, takeOrderChanges } from './sim/orders';
+import { MAX_SITES, type OrderChanges, type OrderOutcome, takeOrderChanges } from './sim/orders';
 import type { Sim, Speed } from './sim/sim';
 import { takeTileChanges } from './sim/tileChanges';
 import type { Villagers } from './sim/villagers';
@@ -110,8 +111,8 @@ export interface SimFrame extends ClockSnapshot {
   readonly storeInbound: Uint16Array;
   /** The firewood in each store, by store id. */
   readonly storeFirewood: Uint16Array;
-  /** The clothing in each store, by store id. */
-  readonly storeClothing: Uint16Array;
+  /** The units of its recipe's output in each finished workshop's store, by site slot, and 0 in every other slot. */
+  readonly workshopHeld: Uint16Array;
   /** 1 for each store whose fire burns tonight, by store id. */
   readonly fires: Uint8Array;
   /** 1 for each store whose fire burned in the night that ended at the last dawn, by store id. */
@@ -152,6 +153,15 @@ function couplesOf({ households }: Sim): Int32Array {
     couples[h * 2 + 1] = households.woman[h]!;
   }
   return couples;
+}
+
+function workshopHeldOf({ orders, stores }: Sim): Uint16Array {
+  const held = new Uint16Array(MAX_SITES);
+  for (let i = 0; i < stores.workshopCount; i++) {
+    const slot = stores.workshops[i]!;
+    held[slot] = stores.held[kindOf(orders.sites, slot).recipe!.output - 1]![slot]!;
+  }
+  return held;
 }
 
 /**
@@ -213,7 +223,7 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     campFoodLimit: sim.stores.campLimit,
     storeInbound: sim.stores.inbound[Good.Food - 1]!.slice(),
     storeFirewood: sim.stores.held[Good.Firewood - 1]!.slice(),
-    storeClothing: sim.stores.held[Good.Clothing - 1]!.slice(),
+    workshopHeld: workshopHeldOf(sim),
     fires: sim.stores.burning.slice(),
     firesLastNight: sim.stores.burnedLastNight.slice(),
     readiness: readinessOf(sim),
@@ -261,7 +271,7 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     frame.storeFood,
     frame.storeInbound,
     frame.storeFirewood,
-    frame.storeClothing,
+    frame.workshopHeld,
     frame.fires,
     frame.firesLastNight,
     frame.workshopStops,

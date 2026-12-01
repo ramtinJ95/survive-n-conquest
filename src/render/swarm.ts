@@ -158,6 +158,7 @@ export function createSwarm(map: TileMap, shapes: Shapes, camp: number) {
     [Good.Firewood]: carriedFirewood,
     [Good.Hide]: carriedHides,
     [Good.Clothing]: null,
+    [Good.Spear]: null,
   };
 
   const sizes = Float32Array.from({ length: VILLAGER_ROWS }, (_, id) => 1 + SIZE_SPREAD * (2 * hashUnit(0x5e77, id, 0) - 1));

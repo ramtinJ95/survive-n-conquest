@@ -95,8 +95,22 @@ describe("the tailor's hut tool", () => {
     expect(sitePreview(map, orders, Building.Hut, 5, 5).line).toBe("Cannot build here. A tailor's hut stands in the way.");
   });
 
-  it('is the ninth of twelve tools, before Field, Farm, and Cancel, each on its own key', () => {
-    expect(TOOLS.map(({ key }) => key)).toEqual(['C', 'M', 'P', 'H', 'G', 'B', 'L', 'K', 'T', 'I', 'O', 'Del']);
+  it("is the ninth of thirteen tools, before the spearmaker's hut, Field, Farm, and Cancel, each on its own key", () => {
+    expect(TOOLS.map(({ key }) => key)).toEqual(['C', 'M', 'P', 'H', 'G', 'B', 'L', 'K', 'T', 'J', 'I', 'O', 'Del']);
+  });
+});
+
+describe("the spearmaker's hut tool", () => {
+  it("is picked with J, says what the spearmaker does, places a spearmaker's hut site, and says so", () => {
+    const hut = toolFor('KeyJ');
+    expect(hut).toMatchObject({ id: 'spearmaker', label: "Spearmaker's hut", face: 'Spears', key: 'J' });
+    expect(hut.hint).toBe("Click to place a spearmaker's hut on 2 by 2 tiles of open, level ground. Its spearmaker makes spears from logs.");
+    const tile = { x: 4, y: 5, onMap: true };
+    const command = orderFor(hut, tile, tile)!;
+    expect(command).toEqual({ kind: 'place', building: Building.Spearmaker, x: 4, y: 5 });
+    const { map, orders } = ground();
+    expect(outcomeWords(map, orders, applyOrder(map, orders, command), command)).toBe("Spearmaker's hut site placed.");
+    expect(sitePreview(map, orders, Building.Hut, 5, 5).line).toBe("Cannot build here. A spearmaker's hut stands in the way.");
   });
 });
 

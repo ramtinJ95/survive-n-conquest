@@ -5,11 +5,11 @@ import { TICKS_PER_DAY, TICKS_PER_SECOND } from './calendar';
 import { isNight } from './daylight';
 import { Claim } from './claims';
 import { EATING } from './eating';
-import { Good, putDown } from './goods';
+import { GOODS, Good, GoodKind, putDown } from './goods';
 import { jobOf } from './jobs';
 import { tileAt } from './map';
 import { type Sim, applyCommand, createSim, step } from './sim';
-import { CAMP_STORE, WOODSHED_FIREWOOD_LIMIT } from './stores';
+import { CAMP_STORE, SPEARMAKER_SPEAR_LIMIT, WOODSHED_FIREWOOD_LIMIT } from './stores';
 import { TASK_KINDS } from './tasks';
 import { at, mapFrom } from './testMaps';
 import { VillagerState } from './villagerState';
@@ -18,6 +18,7 @@ import { Stop, WORKSHOP } from './workshops';
 const WORK = TASK_KINDS.indexOf(WORKSHOP) + 1;
 const EAT = TASK_KINDS.indexOf(EATING) + 1;
 const SPLIT_TICKS = 10 * TICKS_PER_SECOND;
+const SPEAR_TICKS = 15 * TICKS_PER_SECOND;
 
 /** An open map of `size` tiles a side, with its camp at its middle. */
 const openMap = (size = 64) => mapFrom(Array.from({ length: size }, () => '.'.repeat(size)));
@@ -47,6 +48,7 @@ function logPile(sim: Sim, x: number, y: number, logs: number): void {
 
 const logsOn = (sim: Sim, x: number, y: number) => (sim.map.stackGood[at(sim.map, x, y)] === Good.Log ? sim.map.stackSize[at(sim.map, x, y)]! : 0);
 const firewood = (sim: Sim, slot: number) => sim.stores.held[Good.Firewood - 1]![slot]!;
+const spears = (sim: Sim, slot: number) => sim.stores.held[Good.Spear - 1]![slot]!;
 const woodcutterAt = (sim: Sim, slot: number) => sim.villagers.workplace.indexOf(slot);
 /** Whether the villager stands at its workshop's door at work on a batch, with empty hands and no unit to fetch: "Splitting a log". */
 const splitting = (sim: Sim, id: number) =>
@@ -328,5 +330,87 @@ describe('a woodshed', () => {
       if (splitting(sim, woodcutter)) work++;
     });
     expect([firewood(sim, shed), work]).toEqual([2, SPLIT_TICKS]);
+  });
+});
+
+describe("a spearmaker's hut", () => {
+  it('is a workshop with one place, 6 logs to build, a reach of 30 tiles, 1 spear from each log in 15 seconds, and a store of 12 spears', () => {
+    const { needs, workTicks, places, job, reach, recipe } = BUILDINGS[Building.Spearmaker];
+    expect({ needs, workTicks, places, job, reach, recipe }).toEqual({
+      needs: { [Good.Log]: 6 },
+      workTicks: 200,
+      places: 1,
+      job: Job.Spearmaker,
+      reach: 30,
+      recipe: { input: Good.Log, inputs: 1, output: Good.Spear, outputs: 1, workTicks: SPEAR_TICKS },
+    });
+    expect([SPEAR_TICKS, SPEARMAKER_SPEAR_LIMIT, GOODS[Good.Spear].kind]).toEqual([150, 12, GoodKind.Stored]);
+  });
+
+  it('hires the nearest villager without a job as its spearmaker once it is finished, as the places are filled for every workplace', () => {
+    const sim = createSim(openMap(), { villagers: 3, monsters: 0 });
+    sim.villagers.x[0] = 20.5;
+    sim.villagers.x[1] = 38.5;
+    sim.villagers.y[1] = 33.5;
+    sim.villagers.x[2] = 30.5;
+    const hut = finished(sim, Building.Spearmaker, 40, 32);
+    expect([0, 1, 2].filter((id) => sim.villagers.workplace[id] === hut)).toEqual([1]);
+    expect([jobOf(sim, 1), jobOf(sim, 0), jobOf(sim, 2)]).toEqual([Job.Spearmaker, Job.None, Job.None]);
+  });
+
+  it('carries 1 log from the nearest stockpile in reach and makes 1 spear of it in 15 seconds of work, which lies in the hut', () => {
+    const sim = createSim(openMap(), { villagers: 1, monsters: 0 });
+    logPile(sim, 44, 32, 3);
+    logPile(sim, 40, 36, 3);
+    const hut = finished(sim, Building.Spearmaker, 36, 32);
+    const spearmaker = woodcutterAt(sim, hut);
+    let work = 0;
+    runUntil(sim, () => spears(sim, hut) > 0, TICKS_PER_DAY / 2, () => {
+      if (splitting(sim, spearmaker)) work++;
+    });
+    expect([spears(sim, hut), logsOn(sim, 40, 36), logsOn(sim, 44, 32), work]).toEqual([1, 2, 3, SPEAR_TICKS]);
+    expect([sim.tally.batches, sim.tally.made]).toEqual([1, 1]);
+  });
+
+  it('stops once the hut holds 12 spears, says it is full, and keeps them: no carrier takes a spear anywhere', () => {
+    const sim = createSim(openMap(), { villagers: 3, monsters: 0 });
+    logPile(sim, 40, 36, 8);
+    logPile(sim, 41, 36, 7);
+    const hut = finished(sim, Building.Spearmaker, 36, 32);
+    runUntil(sim, () => sim.workshops.stopped[hut] === Stop.Full, TICKS_PER_DAY * 3);
+    expect([spears(sim, hut), logsOn(sim, 40, 36) + logsOn(sim, 41, 36)]).toEqual([SPEARMAKER_SPEAR_LIMIT, 3]);
+    const fullAt = sim.tick;
+    runUntil(sim, () => sim.tick >= fullAt + TICKS_PER_DAY, TICKS_PER_DAY * 2);
+    const held = sim.stores.held[Good.Spear - 1]!;
+    const elsewhere = held.reduce((sum, units, store) => (store === hut ? sum : sum + units), 0);
+    let onGround = 0;
+    for (let tile = 0; tile < sim.map.size * sim.map.size; tile++) if (sim.map.stackGood[tile] === Good.Spear) onGround += sim.map.stackSize[tile]!;
+    expect([spears(sim, hut), elsewhere, onGround, sim.workshops.stopped[hut], logsOn(sim, 40, 36) + logsOn(sim, 41, 36)]).toEqual([
+      SPEARMAKER_SPEAR_LIMIT,
+      0,
+      0,
+      Stop.Full,
+      3,
+    ]);
+  });
+
+  it('says it has no log in reach once the stockpiles in reach are empty', () => {
+    const sim = createSim(openMap(), { villagers: 1, monsters: 0 });
+    logPile(sim, 40, 36, 2);
+    const hut = finished(sim, Building.Spearmaker, 36, 32);
+    runUntil(sim, () => sim.workshops.stopped[hut] === Stop.NoInput, TICKS_PER_DAY / 2);
+    expect([spears(sim, hut), logsOn(sim, 40, 36)]).toEqual([2, 0]);
+  });
+
+  it('takes logs from a stockpile 30 tiles from its middle, and none from one beyond', () => {
+    const run = (x: number) => {
+      const sim = createSim(openMap(80), { villagers: 1, monsters: 0 });
+      const hut = finished(sim, Building.Spearmaker, 10, 60);
+      logPile(sim, x, 60, 2);
+      runUntil(sim, () => sim.tick >= TICKS_PER_DAY / 2, TICKS_PER_DAY);
+      return { spears: spears(sim, hut), stopped: sim.workshops.stopped[hut], logs: logsOn(sim, x, 60) };
+    };
+    expect(run(40)).toMatchObject({ spears: 2, logs: 0 });
+    expect(run(42)).toEqual({ spears: 0, stopped: Stop.NoInput, logs: 2 });
   });
 });

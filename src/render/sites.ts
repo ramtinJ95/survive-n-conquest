@@ -18,6 +18,7 @@ import {
   FARM_LOOK,
   HUT_LOOK,
   LODGE_LOOK,
+  SPEARMAKER_LOOK,
   type Shapes,
   TAILOR_LOOK,
   WOODSHED_LOOK,
@@ -27,6 +28,7 @@ import {
   hutShape,
   lodgeShape,
   shapeMaterial,
+  spearmakerShape,
   tailorShape,
   woodshedShape,
 } from './shapes';
@@ -128,6 +130,9 @@ function looks(shapes: Shapes): Readonly<Record<Building, Look>> {
   const farm = farmShape();
   farm.computeBoundingBox();
   const farmHalf = FARM_LOOK.side / 2;
+  const spearmaker = spearmakerShape();
+  spearmaker.computeBoundingBox();
+  const spearHalf = SPEARMAKER_LOOK.side / 2;
   return {
     [Building.House]: { shape: shapes.house, walls: { minX: min.x, maxX: max.x, minZ: min.z, maxZ: max.z, share: HOUSE_WALLS } },
     [Building.Hut]: { shape: hut, walls: { minX: -half, maxX: half, minZ: -half, maxZ: half, share: hutWalls / hut.boundingBox!.max.y } },
@@ -145,6 +150,10 @@ function looks(shapes: Shapes): Readonly<Record<Building, Look>> {
       walls: { minX: -tailorHalf, maxX: tailorHalf, minZ: -tailorHalf, maxZ: tailorHalf, share: TAILOR_LOOK.walls / tailor.boundingBox!.max.y },
     },
     [Building.Farm]: { shape: farm, walls: { minX: -farmHalf, maxX: farmHalf, minZ: -farmHalf, maxZ: farmHalf, share: FARM_LOOK.walls / farm.boundingBox!.max.y } },
+    [Building.Spearmaker]: {
+      shape: spearmaker,
+      walls: { minX: -spearHalf, maxX: spearHalf, minZ: -spearHalf, maxZ: spearHalf, share: SPEARMAKER_LOOK.walls / spearmaker.boundingBox!.max.y },
+    },
   };
 }
 

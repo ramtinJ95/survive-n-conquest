@@ -281,6 +281,33 @@ describe("a forager's hut", () => {
   });
 });
 
+describe("a spearmaker's hut", () => {
+  it('takes 6 logs and no stone, one settler 20 seconds of work once the last log arrives, and is a workshop that holds 12 spears', () => {
+    const sim = siteWithGoods(1);
+    applyCommand(sim, { kind: 'place', building: Building.Spearmaker, x: 21, y: 15 });
+    const slot = slotAt(sim, 21, 15);
+    expect([needOf(BUILDINGS[Building.Spearmaker], Good.Log), needOf(BUILDINGS[Building.Spearmaker], Good.Stone)]).toEqual([6, 0]);
+    let early = 0;
+    let working = 0;
+    runUntil(
+      sim,
+      () => sim.orders.sites.state[slot] === SiteState.Built,
+      3000,
+      () => {
+        if (sim.villagers.task[0] === BUILD && units(sim, slot, Good.Log) < 6) early++;
+        if (sim.villagers.task[0] === BUILD && sim.villagers.state[0] === VillagerState.Working) working++;
+      },
+    );
+    expect([early, working + 1]).toEqual([0, 200]);
+    expect(sim.tally).toMatchObject({ delivered: 6, built: 1 });
+    expect([storeKind(sim.orders, slot), limitOf(sim.orders, sim.stores.campLimit, slot, Good.Spear), limitOf(sim.orders, sim.stores.campLimit, slot, Good.Log)]).toEqual([
+      StoreKind.Workshop,
+      12,
+      0,
+    ]);
+  });
+});
+
 describe('a finished house', () => {
   it('blocks its nine tiles, moves its builders off them, keeps the routes of a fresh build, and cannot be cancelled', () => {
     const sim = siteWithGoods(4);

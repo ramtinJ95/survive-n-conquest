@@ -10,6 +10,7 @@ import {
   MeshLambertMaterial,
   type Object3D,
   Shape,
+  Vector2,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -294,6 +295,65 @@ export function tailorShape(): BufferGeometry {
     colored(pole(frame.x + frame.width / 2), colors.timber),
     colored(new BoxGeometry(frame.width, frame.pole, frame.pole).translate(frame.x, frame.height - frame.pole / 2, z), colors.timber),
     colored(new BoxGeometry(frame.width - frame.pole, frame.height - 0.24, 0.02).translate(frame.x, frame.height / 2 + 0.06, z), colors.hide),
+  ]);
+}
+
+/** A wooden spear lying along x: a pale shaft of the logs' wood with a dark, fire-hardened point at +x, with no model behind it. */
+export function spearShape(): BufferGeometry {
+  const { length, shaft, point } = SPEARMAKER_LOOK.spear;
+  const { wood, point: dark } = SPEARMAKER_LOOK.colors;
+  return mergeGeometries([
+    colored(new BoxGeometry(length - point, shaft, shaft).translate(-point / 2, 0, 0), wood),
+    colored(new ConeGeometry(shaft * 0.9, point, 4).rotateZ(-Math.PI / 2).translate(length / 2 - point / 2, 0, 0), dark),
+  ]).translate(0, shaft / 2, 0);
+}
+
+/**
+ * The spearmaker's hut: square walls of red ochre under a steep gabled roof of
+ * slate grey, a gable over its door, with a rack of spears leaning on its
+ * front. It is the only building with a gable and the only red one, so
+ * it reads apart from the open woodshed and the round tailor's hut.
+ */
+export const SPEARMAKER_LOOK = {
+  side: 1.6,
+  walls: 0.8,
+  roof: { height: 0.95, overhang: 0.14, thickness: 0.06 },
+  door: { width: 0.38, height: 0.58 },
+  rack: { x: 0.45, width: 0.6, height: 0.5, out: 0.22, spears: 4, lean: 0.32 },
+  spear: { length: 1.3, shaft: 0.045, point: 0.16 },
+  colors: { walls: 0xa0503a, roof: 0x4c535c, gable: 0x8a4430, door: 0x3a2a1e, timber: 0x3f2a1a, wood: 0xe2c690, point: 0x2a2420 },
+};
+
+/** The spearmaker's hut, with no model behind it, standing on the origin and centered on its footprint, its door facing +z. */
+export function spearmakerShape(): BufferGeometry {
+  const { side, walls, roof, door, rack, colors } = SPEARMAKER_LOOK;
+  const half = side / 2;
+  const slope = Math.atan2(roof.height, half);
+  const pitch = Math.hypot(half, roof.height) + roof.overhang;
+  const plane = (sign: number) =>
+    new BoxGeometry(pitch, roof.thickness, side + 2 * roof.overhang)
+      .translate((sign * pitch) / 2, 0, 0)
+      .rotateZ(-sign * slope)
+      .translate(0, walls + roof.height, 0);
+  const gable = new Shape([new Vector2(-half, 0), new Vector2(half, 0), new Vector2(0, roof.height)]);
+  const gableEnd = (z: number) => new ExtrudeGeometry(gable, { depth: 0.04, bevelEnabled: false }).translate(0, walls, z - 0.02);
+  const z = half + rack.out;
+  const post = (x: number) => new BoxGeometry(0.05, rack.height, 0.05).translate(x, rack.height / 2, z);
+  const spears = Array.from({ length: rack.spears }, (_, index) => {
+    const x = rack.x - rack.width / 2 + (rack.width * (index + 0.5)) / rack.spears;
+    return spearShape().rotateZ(Math.PI / 2 - rack.lean).rotateY(Math.PI / 2).translate(x, 0, z + 0.12);
+  });
+  return mergeGeometries([
+    colored(new BoxGeometry(side, walls, side).translate(0, walls / 2, 0), colors.walls),
+    colored(gableEnd(half), colors.gable),
+    colored(gableEnd(-half), colors.gable),
+    colored(plane(1), colors.roof),
+    colored(plane(-1), colors.roof),
+    colored(new BoxGeometry(door.width, door.height, 0.06).translate(-0.3, door.height / 2, half), colors.door),
+    colored(post(rack.x - rack.width / 2), colors.timber),
+    colored(post(rack.x + rack.width / 2), colors.timber),
+    colored(new BoxGeometry(rack.width + 0.1, 0.05, 0.05).translate(rack.x, rack.height, z), colors.timber),
+    ...spears,
   ]);
 }
 

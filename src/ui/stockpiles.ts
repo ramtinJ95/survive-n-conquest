@@ -1,7 +1,7 @@
-import { Job, jobAt } from '../sim/buildings';
-import { Good, stockpiled } from '../sim/goods';
+import { Job, jobAt, kindOf } from '../sim/buildings';
+import { Good, type Unit, stockpiled } from '../sim/goods';
 import type { TileMap } from '../sim/map';
-import { Claim, type Orders } from '../sim/orders';
+import { Claim, type Orders, SiteState } from '../sim/orders';
 import { StoreKind, storeKind } from '../sim/stores';
 import { VillagerState } from '../sim/villagerState';
 import type { SimFrame } from '../frame';
@@ -24,6 +24,9 @@ const FIREWOOD_SHOWN: readonly { readonly kinds: readonly StoreKind[]; readonly 
   { kinds: [StoreKind.Home], label: 'Firewood in homes' },
 ];
 
+/** The goods the workshops make that the panel counts, each as the total in every workshop that makes it. */
+const MADE_SHOWN: readonly { readonly good: Unit; readonly label: string }[] = [{ good: Good.Spear, label: 'Spears in huts' }];
+
 const JOBS_SHOWN: readonly { readonly label: string }[] = [{ label: 'Settlers with a job' }, { label: 'Settlers with no job' }, { label: 'Children' }];
 
 /** The units of a good in the stores of each kind, from the units in each store by store id. */
@@ -31,6 +34,16 @@ export function storeTotals(orders: Orders, held: Uint16Array): Record<StoreKind
   const totals: Record<StoreKind, number> = { [StoreKind.None]: 0, [StoreKind.Common]: 0, [StoreKind.Home]: 0, [StoreKind.Workshop]: 0 };
   for (let store = 0; store < held.length; store++) totals[storeKind(orders, store)] += held[store]!;
   return totals;
+}
+
+/** The units of a good in the finished workshops that make it, from the units of its output each workshop holds by site slot. */
+export function workshopTotal(orders: Orders, workshopHeld: Uint16Array, good: Unit): number {
+  const { sites } = orders;
+  let total = 0;
+  for (let slot = 0; slot < sites.used; slot++) {
+    if (sites.state[slot] === SiteState.Built && kindOf(sites, slot).recipe?.output === good) total += workshopHeld[slot]!;
+  }
+  return total;
 }
 
 /**
@@ -58,7 +71,7 @@ export function jobCounts(
 
 /** The units of each good on the stockpile tiles of a map. A stockpile takes no stored good, so one lying on it is not counted. */
 export function stockpileTotals(map: TileMap, claims: Uint8Array): Record<Good, number> {
-  const totals: Record<Good, number> = { [Good.None]: 0, [Good.Log]: 0, [Good.Stone]: 0, [Good.Food]: 0, [Good.Firewood]: 0, [Good.Hide]: 0, [Good.Clothing]: 0 };
+  const totals: Record<Good, number> = { [Good.None]: 0, [Good.Log]: 0, [Good.Stone]: 0, [Good.Food]: 0, [Good.Firewood]: 0, [Good.Hide]: 0, [Good.Clothing]: 0, [Good.Spear]: 0 };
   for (let tile = 0; tile < claims.length; tile++) {
     if (claims[tile] === Claim.Stockpile && stockpiled(map.stackGood[tile] as Good)) totals[map.stackGood[tile] as Good] += map.stackSize[tile]!;
   }
@@ -70,7 +83,8 @@ export function stockpileTotals(map: TileMap, claims: Uint8Array): Record<Good, 
  * main thread's copy of the map and the orders. From the newest frame it shows
  * the food in barns and at the camp as one total, the food in homes as another,
  * the firewood in woodsheds and at the camp as one total, the firewood in
- * homes as another, the settlers with and without a job, and the children.
+ * homes as another, the spears in the spearmaker's huts, the settlers with and
+ * without a job, and the children.
  */
 export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders) {
   const panel = document.createElement('section');
@@ -91,6 +105,7 @@ export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders)
   const values = SHOWN.map(row);
   const foodValues = FOOD_SHOWN.map(row);
   const firewoodValues = FIREWOOD_SHOWN.map(row);
+  const madeValues = MADE_SHOWN.map(row);
   const [withJob, withoutJob, children] = JOBS_SHOWN.map(row);
   panel.append(title, list);
   root.append(panel);
@@ -103,11 +118,12 @@ export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders)
     SHOWN.forEach(({ good }, index) => setText(values[index]!, String(totals[good])));
   };
   show();
-  const showStores = ({ storeFood, storeFirewood }: SimFrame) => {
+  const showStores = ({ storeFood, storeFirewood, workshopHeld }: SimFrame) => {
     const totals = storeTotals(orders, storeFood);
     FOOD_SHOWN.forEach(({ kind }, index) => setText(foodValues[index]!, String(totals[kind])));
     const firewood = storeTotals(orders, storeFirewood);
     FIREWOOD_SHOWN.forEach(({ kinds }, index) => setText(firewoodValues[index]!, String(kinds.reduce((sum: number, kind) => sum + firewood[kind], 0))));
+    MADE_SHOWN.forEach(({ good }, index) => setText(madeValues[index]!, String(workshopTotal(orders, workshopHeld, good))));
   };
 
   const showJobs = (frame: SimFrame) => {
