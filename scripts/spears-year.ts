@@ -19,7 +19,7 @@ import { chopNearest, nearestAnchor } from './firewood-years';
 import { play, table, when, yearsEnd } from './settlement-years';
 
 /** 08:00 on day 7, the first day of autumn: the game starts at 08:00 on day 1. */
-const AUTUMN_MORNING = 2 * DAYS_PER_SEASON * TICKS_PER_DAY;
+export const AUTUMN_MORNING = 2 * DAYS_PER_SEASON * TICKS_PER_DAY;
 const { x0, y0, x1, y1 } = WOOD_LAYOUT.stockpile;
 const STOCKPILE_MIDDLE = [(x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2] as const;
 const HUT = BUILDINGS[Building.Spearmaker];
@@ -28,7 +28,8 @@ const TREES = Math.ceil((HUT_LOGS + SPEARMAKER_SPEAR_LIMIT / HUT.recipe!.outputs
 /** Ticks a second at 8×. */
 const AT_8X = 8 * TICKS_PER_SECOND;
 
-const placeHut = (sim: Sim): Command[] => {
+/** The spearmaker's hut on the anchor the rules accept nearest the camp's stockpile. */
+export const placeHut = (sim: Sim): Command[] => {
   const [x, y] = nearestAnchor(sim, Building.Spearmaker, STOCKPILE_MIDDLE);
   return [{ kind: 'place', building: Building.Spearmaker, x, y }];
 };
@@ -151,42 +152,44 @@ function playWay(way: Way): Year {
   };
 }
 
-const years = Object.fromEntries((Object.keys(WAYS) as Way[]).map((way) => [way, playWay(way)])) as Record<Way, Year>;
-const none = years.none;
+if (import.meta.main) {
+  const years = Object.fromEntries((Object.keys(WAYS) as Way[]).map((way) => [way, playWay(way)])) as Record<Way, Year>;
+  const none = years.none;
 
-console.log(`A spearmaker's hut in the first year on seed 7, ordered at ${when(AUTUMN_MORNING)}, the first morning of autumn`);
-for (const way of Object.keys(WAYS) as Way[]) {
-  const { hut } = years[way];
-  if (!hut) continue;
-  const firstAt8x = hut.firstSpear < 0 ? 'never' : `${when(hut.firstSpear)}, ${Math.floor(hut.firstSpear / AT_8X / 60)} min ${Math.floor((hut.firstSpear / AT_8X) % 60)} s into the game at 8×`;
-  console.log(`- ${WAYS[way].title}: placed at slot ${hut.slot}, finished ${hut.built ?? 'never'}, first spear ${firstAt8x}, full ${hut.full ?? 'never'}`);
-}
-console.log('\nAt each dusk from the first morning of autumn');
-console.log(
-  table(
-    ['Dusk of day', 'Spears, hut', 'Spears, hut and trees', 'Firewood kept, no hut', 'hut', 'hut and trees', 'Houses, no hut', 'hut', 'hut and trees', 'Living, no hut', 'hut', 'hut and trees'],
-    none.dusks.map((dusk, index) => {
-      const { hut, trees } = years;
-      const at = (year: Year) => year.dusks[index]!;
-      return [dusk.day, at(hut).spears, at(trees).spears, dusk.firewood, at(hut).firewood, at(trees).firewood, dusk.houses, at(hut).houses, at(trees).houses, dusk.living, at(hut).living, at(trees).living];
-    }),
-  ).join('\n'),
-);
-console.log('\nThe year');
-console.log(
-  table(
-    ['Way', 'Logs the hut took', 'Spears at the end', 'Firewood made', 'Logs on stockpiles at the end', 'off them', 'Trees marked, standing', 'Houses finished', 'Cold nights', 'Starved', 'Froze', 'Killed by a shambler', 'Living at the end'],
-    (Object.keys(WAYS) as Way[]).map((way) => {
-      const year = years[way];
-      const logs = year.hut?.built ? HUT_LOGS + year.spears / HUT.recipe!.outputs : 0;
-      return [WAYS[way].title, logs, year.spears, year.firewoodMade, year.logs.stocked, year.logs.loose, year.treesStanding, `${year.houses.length}: ${year.houses.join(', ') || 'none'}`, year.coldNights, year.deaths.starved!, year.deaths.froze!, year.deaths['killed by a shambler']!, year.living];
-    }),
-  ).join('\n'),
-);
-for (const way of ['hut', 'trees'] as const) {
-  const year = years[way];
+  console.log(`A spearmaker's hut in the first year on seed 7, ordered at ${when(AUTUMN_MORNING)}, the first morning of autumn`);
+  for (const way of Object.keys(WAYS) as Way[]) {
+    const { hut } = years[way];
+    if (!hut) continue;
+    const firstAt8x = hut.firstSpear < 0 ? 'never' : `${when(hut.firstSpear)}, ${Math.floor(hut.firstSpear / AT_8X / 60)} min ${Math.floor((hut.firstSpear / AT_8X) % 60)} s into the game at 8×`;
+    console.log(`- ${WAYS[way].title}: placed at slot ${hut.slot}, finished ${hut.built ?? 'never'}, first spear ${firstAt8x}, full ${hut.full ?? 'never'}`);
+  }
+  console.log('\nAt each dusk from the first morning of autumn');
   console.log(
-    `${WAYS[way].title}, against no hut: firewood made ${year.firewoodMade - none.firewoodMade >= 0 ? '+' : ''}${year.firewoodMade - none.firewoodMade}, houses finished ${year.houses.length - none.houses.length >= 0 ? '+' : ''}${year.houses.length - none.houses.length}, ` +
-      `cold nights ${year.coldNights - none.coldNights >= 0 ? '+' : ''}${year.coldNights - none.coldNights}, living at the end ${year.living - none.living >= 0 ? '+' : ''}${year.living - none.living}`,
+    table(
+      ['Dusk of day', 'Spears, hut', 'Spears, hut and trees', 'Firewood kept, no hut', 'hut', 'hut and trees', 'Houses, no hut', 'hut', 'hut and trees', 'Living, no hut', 'hut', 'hut and trees'],
+      none.dusks.map((dusk, index) => {
+        const { hut, trees } = years;
+        const at = (year: Year) => year.dusks[index]!;
+        return [dusk.day, at(hut).spears, at(trees).spears, dusk.firewood, at(hut).firewood, at(trees).firewood, dusk.houses, at(hut).houses, at(trees).houses, dusk.living, at(hut).living, at(trees).living];
+      }),
+    ).join('\n'),
   );
+  console.log('\nThe year');
+  console.log(
+    table(
+      ['Way', 'Logs the hut took', 'Spears at the end', 'Firewood made', 'Logs on stockpiles at the end', 'off them', 'Trees marked, standing', 'Houses finished', 'Cold nights', 'Starved', 'Froze', 'Killed by a shambler', 'Living at the end'],
+      (Object.keys(WAYS) as Way[]).map((way) => {
+        const year = years[way];
+        const logs = year.hut?.built ? HUT_LOGS + year.spears / HUT.recipe!.outputs : 0;
+        return [WAYS[way].title, logs, year.spears, year.firewoodMade, year.logs.stocked, year.logs.loose, year.treesStanding, `${year.houses.length}: ${year.houses.join(', ') || 'none'}`, year.coldNights, year.deaths.starved!, year.deaths.froze!, year.deaths['killed by a shambler']!, year.living];
+      }),
+    ).join('\n'),
+  );
+  for (const way of ['hut', 'trees'] as const) {
+    const year = years[way];
+    console.log(
+      `${WAYS[way].title}, against no hut: firewood made ${year.firewoodMade - none.firewoodMade >= 0 ? '+' : ''}${year.firewoodMade - none.firewoodMade}, houses finished ${year.houses.length - none.houses.length >= 0 ? '+' : ''}${year.houses.length - none.houses.length}, ` +
+        `cold nights ${year.coldNights - none.coldNights >= 0 ? '+' : ''}${year.coldNights - none.coldNights}, living at the end ${year.living - none.living >= 0 ? '+' : ''}${year.living - none.living}`,
+    );
+  }
 }
