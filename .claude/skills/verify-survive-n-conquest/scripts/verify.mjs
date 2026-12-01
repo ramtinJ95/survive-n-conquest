@@ -2940,6 +2940,7 @@ const EATING_WALK = 'Walking to the camp to eat';
 
 SCENARIOS.eating = async (session) => {
   const { reads, text, uiBoxes, skipOf, tunicPixels, click } = selectionDriver(session);
+  const { said } = siteDriver(session);
   const { food } = hungerDriver(session);
   const at = async (page) => clockText(await session.gameMinutes(page));
   const play = await session.open(CLIP, { record: true, search: EATING_SEARCH, clock: 'paused' });
@@ -2953,10 +2954,11 @@ SCENARIOS.eating = async (session) => {
   await page.keyboard.press('KeyG');
   await page.mouse.move(FORAGE_SPOTS.hut.x, FORAGE_SPOTS.hut.y, { steps: 3 });
   await page.mouse.click(FORAGE_SPOTS.hut.x, FORAGE_SPOTS.hut.y);
+  const placed = await said(page, /^Forager's hut site placed/);
   await page.keyboard.press('Escape');
   await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
   const siteCount = await page.getByRole('status', { name: "Forager's hut site" }).count();
-  session.check("the player's orders place the hut site", siteCount === 1, `${siteCount} forager's hut site labels at ${await at(page)}`);
+  session.check("the player's orders place the hut site", siteCount === 1, `${siteCount} forager's hut site labels at ${await at(page)}, after the status line read "${placed}"`);
 
   // Settlers who stand together make one patch of tunic, so the clicks aim at the fullest cells of 12 pixels.
   const select = async (shot) => {
