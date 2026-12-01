@@ -21,7 +21,7 @@ import { FETCHING_KILL, HUNTING } from '../sim/hunting';
 import { TileKind, type TileMap, tileAt } from '../sim/map';
 import { MonsterState, SHAMBLER_HEALTH } from '../sim/monsters';
 import { Sex, nameOf } from '../sim/names';
-import { Claim, type Orders, SiteState } from '../sim/orders';
+import { Claim, type Orders, SiteState, SiteSwitch, switchedOn } from '../sim/orders';
 import type { Command } from '../sim/sim';
 import { STOCKING } from '../sim/stocking';
 import {
@@ -35,8 +35,8 @@ import {
   storeKind,
 } from '../sim/stores';
 import { SUPPLYING } from '../sim/supplying';
-import { TASK_KINDS, type TaskKind } from '../sim/tasks';
-import { Cause, VillagerState } from '../sim/villagerState';
+import { ARMING_TASK, TASK_KINDS, type TaskKind } from '../sim/tasks';
+import { Cause, Leave, VillagerState } from '../sim/villagerState';
 import { Stop, WORKSHOP } from '../sim/workshops';
 import { WEARING } from '../sim/wearing';
 import type { SimFrame } from '../frame';
@@ -78,6 +78,9 @@ export interface Facts {
     | 'health'
     | 'stockGoods'
     | 'worn'
+    | 'leaves'
+    | 'weapons'
+    | 'levyStands'
     | 'causes'
     | 'ages'
     | 'bornThisYear'
@@ -117,11 +120,12 @@ type PanelSelections = { readonly villager: VillagerSelection; readonly shambler
 
 export type PanelKind = keyof PanelSelections;
 
-/** A button beside a row's value. A row with buttons is a control, such as the filled places of a workplace. */
+/** A button beside a row's value. A row with buttons is a control, such as the filled places of a workplace or its exemption from the levy. */
 interface Button<S> {
-  readonly text: string;
-  /** The button's accessible name. */
-  readonly name: string;
+  /** The button's face, fixed or by what it would do now, as a switch says what a press turns it to. */
+  readonly text: string | ((facts: Facts, selection: S) => string);
+  /** The button's accessible name, fixed or by what it would do now. */
+  readonly name: string | ((facts: Facts, selection: S) => string);
   /** True while a press would change nothing, as at either end of a range. */
   readonly disabled?: (facts: Facts, selection: S) => boolean;
   /** The command a press sends to the simulation. */
@@ -359,6 +363,9 @@ export const ROW_WORDS = {
   people: { nobody: 'Nobody' },
   doing: { nobody: 'Nobody works here' },
   count: { none: 'None' },
+  carries: { spear: 'A spear', withSpear: (carried: string) => `${carried}, spear` },
+  levy: { called: 'Called by the bell', exempt: 'Exempt', levied: (men: number) => `${men} levied` },
+  levyButton: { exempt: { text: 'Exempt', name: 'Exempt from the levy' }, call: { text: 'Call', name: 'Call to the levy' } },
   health: (health: number) => `${health} of ${VILLAGER_HEALTH}, wounded`,
 } as const;
 
@@ -569,6 +576,24 @@ const IDLE_WORDS: Readonly<Record<Job, (facts: Facts, id: number) => string>> = 
   [Job.Farmer]: (facts, id) => farmerIdle(facts, facts.frame.workplaces[id]!),
 };
 
+/** What a levied man does in the levy, whatever the time of day. */
+export const LEVY_WORDS = {
+  arming: 'Levied, walking to fetch a spear',
+  marching: 'Levied, walking to the camp',
+  standing: 'Levied, standing at the camp',
+  fighting: 'Levied, fighting a shambler',
+} as const;
+
+/** A levied man stands at the camp once he is on its disc, and walks back to it from the levy's ground after a fight. */
+function levyDoing({ map, camp, frame }: Facts, id: number): string {
+  if (frame.tasks[id] === ARMING_TASK) return LEVY_WORDS.arming;
+  if (frame.states[id] === VillagerState.Fighting) return LEVY_WORDS.fighting;
+  if (frame.states[id] !== VillagerState.Standing) return LEVY_WORDS.marching;
+  const dx = frame.villagers[id * 2]! - ((camp % map.size) + 0.5);
+  const dy = frame.villagers[id * 2 + 1]! - (Math.floor(camp / map.size) + 0.5);
+  return dx * dx + dy * dy > CAMP_RADIUS * CAMP_RADIUS ? LEVY_WORDS.marching : LEVY_WORDS.standing;
+}
+
 /** What a villager does by night, or once dead, by its state, whatever task it holds. */
 export const STATE_WORDS: Partial<Readonly<Record<VillagerState, string>>> = {
   [VillagerState.GoingToCamp]: 'Walking to the camp',
@@ -584,6 +609,7 @@ function doing(facts: Facts, id: number): string {
   const { frame } = facts;
   const state = frame.states[id]! as VillagerState;
   if (state === VillagerState.Dead) return DOING_WORDS.dead[frame.causes[id] as Exclude<Cause, typeof Cause.None>]({ age: String(frame.ages[id]) });
+  if (frame.leaves[id] === Leave.Levy) return levyDoing(facts, id);
   const words = STATE_WORDS[state];
   if (words) return words;
   const task = TASK_WORDS[frame.tasks[id]!];
@@ -618,6 +644,13 @@ export const CARRIED_WORDS: Readonly<Record<Good, string>> = {
   [Good.Clothing]: '1 piece of clothing',
   [Good.Spear]: '1 spear',
 };
+
+/** What a settler carries, and the spear it holds once it took one. */
+function carries({ frame }: Facts, id: number): string {
+  const carried = frame.carried[id] as Good;
+  if (frame.weapons[id] !== Good.Spear) return CARRIED_WORDS[carried];
+  return carried === Good.None ? ROW_WORDS.carries.spear : ROW_WORDS.carries.withSpear(CARRIED_WORDS[carried]);
+}
 
 const builders = ({ frame }: Facts, anchor: number) => {
   let count = 0;
@@ -771,13 +804,23 @@ function workshopPanel(building: Building, note: string): Panel<BuildingSelectio
   ]);
 }
 
+/** The men of a workplace on leave in the levy. */
+function leviedAt({ frame }: Facts, slot: number): number {
+  let men = 0;
+  for (let id = 0; id < frame.workplaces.length; id++) if (frame.workplaces[id] === slot && frame.leaves[id] === Leave.Levy) men++;
+  return men;
+}
+
 /**
- * The panel of a finished workplace: what it does, who works there, and the
- * control that sets how many of its places are filled, then its own `rows`.
+ * The panel of a finished workplace: what it does, who works there, the
+ * control that sets how many of its places are filled, and the switch that
+ * exempts its men from the levy, then its own `rows`.
  */
 function workplacePanel(building: Building, note: string, rows: readonly Row<BuildingSelection>[] = []): Panel<BuildingSelection> {
   const { places, job } = BUILDINGS[building];
   const wanted = ({ orders }: Facts, slot: number) => orders.sites.places[slot]!;
+  const exempt = ({ orders }: Facts, slot: number) => switchedOn(orders, slot, SiteSwitch.Exempt);
+  const button = (facts: Facts, slot: number) => (exempt(facts, slot) ? ROW_WORDS.levyButton.call : ROW_WORDS.levyButton.exempt);
   return {
     title: BUILDING_WORDS[building].title,
     note,
@@ -801,6 +844,20 @@ function workplacePanel(building: Building, note: string, rows: readonly Row<Bui
           },
         ],
       },
+      {
+        label: 'Levy',
+        read: (facts, { slot }) => {
+          if (exempt(facts, slot)) return ROW_WORDS.levy.exempt;
+          return facts.frame.levyStands ? ROW_WORDS.levy.levied(leviedAt(facts, slot)) : ROW_WORDS.levy.called;
+        },
+        buttons: [
+          {
+            text: (facts, { slot }) => button(facts, slot).text,
+            name: (facts, { slot }) => button(facts, slot).name,
+            press: (facts, { slot }) => ({ kind: 'setSwitch', slot, switch: SiteSwitch.Exempt, on: !exempt(facts, slot) }),
+          },
+        ],
+      },
       ...rows,
     ],
   };
@@ -812,7 +869,7 @@ export const PANELS: Panels = {
     title: (facts, { id }) => titleOf(facts, id),
     rows: [
       { label: 'Doing', read: (facts, { id }) => doing(facts, id) },
-      { label: 'Carries', read: ({ frame }, { id }) => CARRIED_WORDS[frame.carried[id] as Good] },
+      { label: 'Carries', read: (facts, { id }) => carries(facts, id) },
       { label: 'Job', read: (facts, { id }) => (isChild(facts, id) ? ROW_WORDS.job.child : JOB_WORDS[jobOf(facts, id)].title) },
       {
         label: 'Sex and age',
@@ -928,8 +985,8 @@ function show<K extends PanelKind>(panels: Panels, kind: K, selection: PanelSele
       value: read(facts, selection),
       ...(buttons && {
         buttons: buttons.map(({ text, name, disabled, press }) => ({
-          text,
-          name,
+          text: typeof text === 'string' ? text : text(facts, selection),
+          name: typeof name === 'string' ? name : name(facts, selection),
           disabled: disabled?.(facts, selection) ?? false,
           press: () => press(facts, selection),
         })),
@@ -1083,7 +1140,12 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
     setText(note, text.note ?? '');
     text.rows.forEach(({ value, buttons = [] }, row) => {
       setText(values[row]!, value);
-      buttons.forEach(({ disabled }, index) => (controls[row]![index]!.disabled = disabled));
+      buttons.forEach(({ text: face, name: accessible, disabled }, index) => {
+        const button = controls[row]![index]!;
+        button.disabled = disabled;
+        setText(button, face);
+        if (button.getAttribute('aria-label') !== accessible) button.setAttribute('aria-label', accessible);
+      });
     });
     panel.hidden = false;
   };

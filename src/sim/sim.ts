@@ -16,10 +16,11 @@ import { type GoodsState, type PutDownSearch, createGoodsState, createPutDownSea
 import { type Households, MAX_HOUSEHOLDS, NO_HOME, NO_VILLAGER, addMember, createHouseholds, formHousehold } from './households';
 import { type Grid, createGrid, gridVillagers } from './grid';
 import { type Hunting, createHunting } from './hunting';
-import { setPlaces } from './jobs';
+import { setPlaces, setSwitch } from './jobs';
+import { type Levy, createLevy, ringBell } from './levy';
 import { type TileMap, copyMap } from './map';
 import { MAX_MONSTERS, type Monsters, createMonsters, moveMonsters } from './monsters';
-import { MAX_SITES, type OrderCommand, type OrderOutcome, type Orders, applyOrder, createOrders } from './orders';
+import { MAX_SITES, type OrderCommand, type OrderOutcome, type Orders, type SiteSwitch, applyOrder, createOrders } from './orders';
 import { type PathSearch, createPathSearch } from './paths';
 import { CAMP_FOOD, type Stores, createStores } from './stores';
 import { reachTasks, refreshTasks, reopenTasks } from './tasks';
@@ -37,6 +38,10 @@ export type Command =
   | { readonly kind: 'setSpeed'; readonly speed: Speed }
   // The places of the finished workplace in `slot` that the player wants filled.
   | { readonly kind: 'setPlaces'; readonly slot: number; readonly places: number }
+  // A switch of the finished workplace in `slot`, on or off.
+  | { readonly kind: 'setSwitch'; readonly slot: number; readonly switch: SiteSwitch; readonly on: boolean }
+  // The bell: it calls the levy, or dismisses it while it stands.
+  | { readonly kind: 'ringBell' }
   | OrderCommand;
 
 /** A settler of a stated age in whole years on day 1, with a stated life span or, without one, the seed's. */
@@ -274,6 +279,7 @@ export interface Sim {
   /** The births and the deaths of every cause since the first tick of the calendar year the clock is in. */
   readonly thisYear: { born: number; died: number };
   readonly workplaceYears: WorkplaceYears;
+  readonly levy: Levy;
   tick: number;
   /** Dawns passed since the start. */
   dawns: number;
@@ -386,6 +392,7 @@ export function createSim(source: TileMap, population: Population): Sim {
     },
     thisYear: { born: 0, died: 0 },
     workplaceYears: createWorkplaceYears(),
+    levy: createLevy(),
     tick: 0,
     dawns: 0,
     hires: 0,
@@ -404,7 +411,7 @@ export function createSim(source: TileMap, population: Population): Sim {
   return sim;
 }
 
-/** Returns what became of an order, and nothing for a clock command or a change of places. */
+/** Returns what became of an order, and nothing for a clock command, a change of places or switches, or the bell. */
 export function applyCommand(sim: Sim, command: Command): OrderOutcome | undefined {
   switch (command.kind) {
     case 'togglePause':
@@ -431,6 +438,12 @@ export function applyCommand(sim: Sim, command: Command): OrderOutcome | undefin
     case 'setPlaces':
       setPlaces(sim, command.slot, command.places);
       stopFallenTasks(sim);
+      return;
+    case 'setSwitch':
+      setSwitch(sim, command.slot, command.switch, command.on);
+      return;
+    case 'ringBell':
+      if (!sim.over) ringBell(sim);
       return;
   }
 }

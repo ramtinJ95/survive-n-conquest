@@ -3,7 +3,7 @@ import { GOOD_KINDS, Good, type Unit, pickUp, putDown, putDownHeld, refreshStack
 import { Claim } from './orders';
 import { planPath } from './paths';
 import type { Sim } from './sim';
-import { Wants, nearestCommonStore, storeDoor } from './stores';
+import { nearestStoreWithRoom, storeDoor } from './stores';
 import type { TaskKind } from './tasks';
 import { nearestOpen } from './tileSet';
 
@@ -14,9 +14,9 @@ function reservePlace(sim: Sim, place: number, good: Good): void {
   refreshStack(sim, place);
 }
 
-/** Whether some place takes one more unit of a good: a stockpile place for logs and stone, a common store for a stored good such as food or firewood. */
+/** Whether some place takes one more unit of a good: a stockpile place for logs and stone, a common store for food or firewood, and a spearmaker's hut for a spear. */
 function roomFor(sim: Sim, good: Unit, px: number, py: number): boolean {
-  return stockpiled(good) ? sim.goods.room[good - 1]!.count > 0 : nearestCommonStore(sim, px, py, Wants.Room, good) >= 0;
+  return stockpiled(good) ? sim.goods.room[good - 1]!.count > 0 : nearestStoreWithRoom(sim, px, py, good) >= 0;
 }
 
 /**
@@ -44,13 +44,14 @@ function nearestLoose(sim: Sim, px: number, py: number): number {
 }
 
 /**
- * Reserves a place for a unit of a stored good in the common store nearest a
- * point with room for it, and points the villager at the store's door.
- * Returns false when no store has room or its door has no walk.
+ * Reserves a place for a unit of a stored good in the store nearest a point
+ * with room for it, as `nearestStoreWithRoom` finds it, and points the
+ * villager at the store's door. Returns false when no store has room or its
+ * door has no walk.
  */
 function reserveStore(sim: Sim, id: number, good: Unit, px: number, py: number): boolean {
   const { villagers, stores } = sim;
-  const store = nearestCommonStore(sim, px, py, Wants.Room, good);
+  const store = nearestStoreWithRoom(sim, px, py, good);
   const door = store < 0 ? -1 : storeDoor(sim, store, px, py);
   if (door < 0) return false;
   stores.inbound[good - 1]![store]! += 1;
@@ -90,7 +91,7 @@ export function takeHeld(sim: Sim, id: number): boolean {
 
 /**
  * Reserves the loose unit nearest the villager and the stockpile place, or for
- * a stored good the common store, nearest that unit, and sends the villager to the
+ * a stored good the store with room, nearest that unit, and sends the villager to the
  * unit. A villager that already holds a unit only needs a place for it.
  */
 function take(sim: Sim, id: number): boolean {
@@ -109,7 +110,7 @@ function take(sim: Sim, id: number): boolean {
 
 /**
  * Reserves the loose unit on `source`, to which the villager's route is
- * planned, and the stockpile place, or for a stored good the common store,
+ * planned, and the stockpile place, or for a stored good the store with room,
  * nearest the unit with room, and sends the villager to the unit. Returns
  * false when no store has room for a stored good.
  */
@@ -230,5 +231,5 @@ function release(sim: Sim, id: number): void {
   putDownHeld(sim, id);
 }
 
-/** Carrying one unit from the ground to a stockpile place, or a stored good to the nearest common store with room. */
+/** Carrying one unit from the ground to a stockpile place, or a stored good to the nearest store with room for it. */
 export const CARRYING: TaskKind = { job: Job.None, take, holds, work, release, refresh: refreshStack, reopen: reopenGoods };

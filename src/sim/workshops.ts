@@ -60,10 +60,24 @@ function workshopOf(sim: Sim, id: number): number {
 
 /** Whether the workshop's store has room for what the batches of its input already there and on their way make, and of one unit more. */
 function roomForOneMore(sim: Sim, slot: number, recipe: Recipe): boolean {
-  const { workshops } = sim;
+  const { workshops, stores } = sim;
   const batches = Math.ceil((workshops.input[slot]! + workshops.inbound[slot]! + 1) / recipe.inputs);
-  const held = sim.stores.held[recipe.output - 1]![slot]!;
-  return held + recipe.outputs * batches <= limitOf(sim.orders, sim.stores.campLimit, slot, recipe.output);
+  const held = stores.held[recipe.output - 1]![slot]! + stores.inbound[recipe.output - 1]![slot]!;
+  return held + recipe.outputs * batches <= limitOf(sim.orders, stores.campLimit, slot, recipe.output);
+}
+
+/**
+ * The units of its output a finished workshop has room for beyond what it
+ * holds, what a carrier brings into its store, as a spear from the ground,
+ * and what the input in it and on its way will make. Making and carrying back
+ * count the same room, so neither fills the store past its limit.
+ */
+export function outputRoom(sim: Sim, slot: number): number {
+  const { workshops, stores } = sim;
+  const recipe = kindOf(sim.orders.sites, slot).recipe!;
+  const index = recipe.output - 1;
+  const batches = Math.ceil((workshops.input[slot]! + workshops.inbound[slot]!) / recipe.inputs);
+  return limitOf(sim.orders, stores.campLimit, slot, recipe.output) - stores.held[index]![slot]! - stores.inbound[index]![slot]! - recipe.outputs * batches;
 }
 
 /** The units of a good that the building sites a walk reaches still lack, counting the units on their way to them. */

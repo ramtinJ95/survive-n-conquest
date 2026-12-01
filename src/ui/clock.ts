@@ -4,6 +4,15 @@ import type { ClockSnapshot } from '../frame';
 
 const SPEED_KEYS: Readonly<Record<string, Speed>> = { Digit1: 1, Digit2: 2, Digit3: 4, Digit4: 8 };
 
+/** The key of the bell, which calls the levy and, while it stands, dismisses it. */
+export const BELL_KEY = { code: 'KeyV', shown: 'V' } as const;
+
+/** What the bell's button says and is named, by whether the levy stands. */
+export const BELL_WORDS = {
+  ring: { text: 'Bell', name: 'Ring the bell' },
+  dismiss: { text: 'Dismiss', name: 'Dismiss the levy' },
+} as const;
+
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   attributes: Record<string, string>,
@@ -44,9 +53,22 @@ export function mountClock(root: HTMLElement, worker: Worker) {
   );
   const controls = element('div', { class: 'clock-controls', role: 'group', 'aria-label': 'Game speed' });
   controls.append(pause, ...speeds);
+  const ringBell = () => send({ kind: 'ringBell' });
+  const bell = button(BELL_WORDS.ring.name, '', BELL_KEY.shown, ringBell);
+  bell.className = 'bell';
+  const face = element('span', {}, BELL_WORDS.ring.text);
+  bell.append(face, element('kbd', {}, BELL_KEY.shown));
   const panel = element('section', { class: 'clock', 'aria-label': 'Clock' });
   panel.append(time, date, controls);
-  root.append(panel);
+  const showBell = (stands: boolean) => {
+    const words = stands ? BELL_WORDS.dismiss : BELL_WORDS.ring;
+    setText(face, words.text);
+    if (bell.getAttribute('aria-label') === words.name) return;
+    bell.setAttribute('aria-label', words.name);
+    bell.title = `${words.name} (${BELL_KEY.shown})`;
+    bell.setAttribute('aria-pressed', String(stands));
+  };
+  root.append(panel, bell);
 
   worker.addEventListener('message', ({ data }: MessageEvent<ClockSnapshot>) => {
     const { day, part, season, year, minuteOfDay } = dateAt(data.tick);
@@ -55,6 +77,7 @@ export function mountClock(root: HTMLElement, worker: Worker) {
     panel.toggleAttribute('data-paused', data.paused);
     pause.setAttribute('aria-pressed', String(data.paused));
     speeds.forEach((node, index) => node.setAttribute('aria-pressed', String(SPEEDS[index] === data.speed)));
+    showBell(data.levyStands);
   });
 
   window.addEventListener('keydown', (event) => {
@@ -62,6 +85,8 @@ export function mountClock(root: HTMLElement, worker: Worker) {
     const speed = SPEED_KEYS[event.code];
     if (speed !== undefined) {
       send({ kind: 'setSpeed', speed });
+    } else if (event.code === BELL_KEY.code) {
+      ringBell();
     } else if (event.code === 'Space' && !(event.target instanceof HTMLButtonElement)) {
       event.preventDefault();
       togglePause();

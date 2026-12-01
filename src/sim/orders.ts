@@ -28,6 +28,8 @@ export interface Sites {
   readonly work: Uint16Array;
   /** The places of a finished workplace that the player wants filled. 0 at every other slot. */
   readonly places: Uint8Array;
+  /** The player's switches on each finished building, a set of `SiteSwitch` bits. 0 at every other slot. */
+  readonly switches: Uint8Array;
   /** One past the highest slot ever placed, so no site or building lies at or above it. It never shrinks. */
   used: number;
 }
@@ -99,14 +101,25 @@ export type OrderOutcome =
   | { readonly ok: true; readonly order: AreaOrder | BuildingName; readonly tiles: number }
   | { readonly ok: false; readonly order: AreaOrder | BuildingName; readonly refusal: Refusal };
 
-/** Int32 values per changed site in `OrderChanges.sites`: slot, anchor x, anchor y, state, work, kind, places. */
-export const SITE_CHANGE_STRIDE = 7;
+/**
+ * The switches the player sets on a finished building, each a bit of
+ * `Sites.switches`, beside its places. A building's switches are all off
+ * until the player sets one. Later orders to buildings are further bits.
+ */
+export const SiteSwitch = {
+  /** A workplace whose men the bell does not call. */
+  Exempt: 1,
+} as const;
+export type SiteSwitch = (typeof SiteSwitch)[keyof typeof SiteSwitch];
+
+/** Int32 values per changed site in `OrderChanges.sites`: slot, anchor x, anchor y, state, work, kind, places, switches. */
+export const SITE_CHANGE_STRIDE = 8;
 
 /** What changed in the orders since the last frame, as the worker sends it to the main thread. */
 export interface OrderChanges {
   /** Pairs of a tile index and its claim now. */
   readonly claims: Int32Array;
-  /** Groups of `SITE_CHANGE_STRIDE`: a site slot, its anchor x and y, its state, its work, its kind, and its places now. */
+  /** Groups of `SITE_CHANGE_STRIDE`: a site slot, its anchor x and y, its state, its work, its kind, its places, and its switches now. */
   readonly sites: Int32Array;
 }
 
@@ -123,6 +136,7 @@ export function createOrders(map: TileMap, camp: number = campTile(map)): Orders
       state: new Uint8Array(MAX_SITES),
       work: new Uint16Array(MAX_SITES),
       places: new Uint8Array(MAX_SITES),
+      switches: new Uint8Array(MAX_SITES),
       used: 0,
     },
     siteOf: new Int16Array(tiles).fill(-1),
@@ -156,7 +170,7 @@ function pointFootprint(orders: Orders, building: Building, x: number, y: number
   for (let ty = y0; ty < y0 + side; ty++) orders.siteOf.fill(slot, ty * size + x0, ty * size + x0 + side);
 }
 
-/** Places a site in a free slot or frees one. Either way the slot starts with no work and no places. */
+/** Places a site in a free slot or frees one. Either way the slot starts with no work, no places, and no switch set. */
 function setSite(orders: Orders, slot: number, building: Building, x: number, y: number, state: SiteState): void {
   orders.sites.x[slot] = x;
   orders.sites.y[slot] = y;
@@ -164,6 +178,7 @@ function setSite(orders: Orders, slot: number, building: Building, x: number, y:
   orders.sites.state[slot] = state;
   orders.sites.work[slot] = 0;
   orders.sites.places[slot] = 0;
+  orders.sites.switches[slot] = 0;
   orders.changes.slots[slot] = 1;
   orders.sites.used = Math.max(orders.sites.used, slot + 1);
   pointFootprint(orders, building, x, y, state === SiteState.Free ? -1 : slot);
@@ -179,6 +194,18 @@ export function setSiteWork(orders: Orders, slot: number, work: number): void {
 export function setSitePlaces(orders: Orders, slot: number, places: number): void {
   orders.sites.places[slot] = places;
   orders.changes.slots[slot] = 1;
+}
+
+/** Turns a switch of a building on or off, and lists the site for `takeOrderChanges`. */
+export function setSiteSwitch(orders: Orders, slot: number, which: SiteSwitch, on: boolean): void {
+  const { switches } = orders.sites;
+  switches[slot] = on ? switches[slot]! | which : switches[slot]! & ~which;
+  orders.changes.slots[slot] = 1;
+}
+
+/** Whether a switch of the building in `slot` is on. */
+export function switchedOn(orders: Orders, slot: number, which: SiteSwitch): boolean {
+  return (orders.sites.switches[slot]! & which) !== 0;
 }
 
 /** Turns a site whose work is done into a building. */
@@ -429,6 +456,7 @@ export function takeOrderChanges(orders: Orders): OrderChanges {
     changed[at + 4] = sites.work[slot]!;
     changed[at + 5] = sites.kind[slot]!;
     changed[at + 6] = sites.places[slot]!;
+    changed[at + 7] = sites.switches[slot]!;
     at += SITE_CHANGE_STRIDE;
     changes.slots[slot] = 0;
   }
@@ -455,6 +483,7 @@ export function applyOrderChanges(orders: Orders, { claims, sites }: OrderChange
     orders.sites.work[slot] = sites[i + 4]!;
     orders.sites.kind[slot] = sites[i + 5]!;
     orders.sites.places[slot] = sites[i + 6]!;
+    orders.sites.switches[slot] = sites[i + 7]!;
     orders.sites.used = Math.max(orders.sites.used, slot + 1);
     if (sites[i + 3] !== SiteState.Free) pointFootprint(orders, sites[i + 5] as Building, sites[i + 1]!, sites[i + 2]!, slot);
   }

@@ -3,13 +3,14 @@ import { GROWN_AGE, ageAt } from './aging';
 import { nearestDoor } from './buildings';
 import { TICKS_PER_SECOND } from './calendar';
 import { CAMP_RADIUS } from './camp';
-import { NEVER_STRUCK, VILLAGER_HEALTH, campFoe, villagerBlow } from './combat';
+import { LEVY_GROUND, NEVER_STRUCK, VILLAGER_HEALTH, campFoe, villagerBlow } from './combat';
 import { isColdNight } from './daylight';
 import { EATING, wantsMeal } from './eating';
 import type { FlowField } from './flowField';
-import { Good, putDownHeld } from './goods';
+import { Good, putDown, putDownHeld } from './goods';
 import { NO_HOME, houseOf, loseMember } from './households';
 import { loseWorker, works } from './jobs';
+import { muster } from './levy';
 import { type TileMap, canStep, sideOf, stepAllowed, tileAt, walkable } from './map';
 import { hashUnit } from './noise';
 import { NAMES, Sex } from './names';
@@ -19,7 +20,7 @@ import { MAX_PATH, planPath } from './paths';
 import type { Sim } from './sim';
 import { CAMP_STORE } from './stores';
 import { endTask, loseTasks, stands, takeTask, taskKind } from './tasks';
-import { Cause, NO_TASK, THINK_GROUPS, VILLAGER_ROWS, VillagerState } from './villagerState';
+import { Cause, Leave, NO_TASK, THINK_GROUPS, VILLAGER_ROWS, VillagerState } from './villagerState';
 
 /** Tiles a villager walks in one tick. */
 export const VILLAGER_STEP = 1.5 / TICKS_PER_SECOND;
@@ -118,8 +119,14 @@ export interface Villagers {
   readonly health: Uint8Array;
   /** The tick of each villager's last blow. */
   readonly blowAt: Int32Array;
-  /** The shambler row a villager at the awake camp fights or walks away from, or -1. */
+  /** The shambler row a villager at the awake camp or in the levy fights or walks away from, or -1. */
   readonly foe: Int16Array;
+  /** One `Leave` for each villager: why it is away from its place, which it keeps, or `Leave.None`. */
+  readonly leave: Uint8Array;
+  /** The `Good` each villager fights with, `Good.Spear` or `Good.None`. A man holds a spear from the moment he takes one until he dies. */
+  readonly weapon: Uint8Array;
+  /** 1 once the villager's meal and night are judged tonight, until the dawn. A villager is judged once a night, wherever the night finds it. */
+  readonly judged: Uint8Array;
 }
 
 function draw(map: TileMap, villagers: Villagers, id: number): number {
@@ -229,6 +236,9 @@ export function createVillagers(): Villagers {
     health: new Uint8Array(rows),
     blowAt: new Int32Array(rows).fill(NEVER_STRUCK),
     foe: new Int16Array(rows).fill(-1),
+    leave: new Uint8Array(rows),
+    weapon: new Uint8Array(rows),
+    judged: new Uint8Array(rows),
   };
   return villagers;
 }
@@ -353,6 +363,24 @@ function play(sim: Sim, id: number, home: number, thinks: boolean): void {
 }
 
 /**
+ * Walks a levied man toward his foe: straight while nothing blocks the way,
+ * and once a building or rock blocks it, along a route to the foe's tile,
+ * planned on his think tick and planned again there once the foe has left
+ * the tile the route ends on. A route walked to its end is dropped.
+ */
+function closeIn(sim: Sim, id: number, foeX: number, foeY: number, thinks: boolean): void {
+  const { map, villagers } = sim;
+  if (villagers.pathLength[id] === 0) {
+    if (stepToward(map, villagers, id, foeX, foeY) || !thinks) return;
+  } else if (!thinks || villagers.workTile[id] === tileAt(map, foeX, foeY)) {
+    if (!walkRoute(sim, id) || atWork(villagers, id)) villagers.pathLength[id] = 0;
+    return;
+  }
+  villagers.workTile[id] = tileAt(map, foeX, foeY);
+  if (!planPath(sim, id, villagers.workTile[id]!) || !walkRoute(sim, id) || atWork(villagers, id)) villagers.pathLength[id] = 0;
+}
+
+/**
  * By night, walks the villager along the camp's flow field to the camp center,
  * where it takes its meal and its night is judged, then keeps the camp there.
  * A villager with no walk to the camp stays where it stands.
@@ -425,7 +453,7 @@ function atNight(state: number): boolean {
  * and plans its route on its think tick. One with no walk to the camp, or no
  * door, keeps a work tile of -1 and stays where it stands.
  */
-function nightfall(sim: Sim, id: number): void {
+export function nightfall(sim: Sim, id: number): void {
   const { map, villagers } = sim;
   endTask(sim, id);
   const home = houseOf(sim.households, villagers, id);
@@ -443,9 +471,12 @@ function nightfall(sim: Sim, id: number): void {
 /**
  * The villager's meal, then its night, as it comes home to `store`. The meal
  * comes first, so a villager that freezes tonight has eaten, and one that
- * starves is not judged for the night.
+ * starves is not judged for the night. A villager already judged tonight, as a
+ * levied man dismissed after his night at the camp, keeps that judgement.
  */
 function comeHome(sim: Sim, id: number, store: number): void {
+  if (sim.villagers.judged[id] === 1) return;
+  sim.villagers.judged[id] = 1;
   dine(sim, id, store);
   if (sim.villagers.state[id] !== VillagerState.Dead) judgeNight(sim, id, store);
 }
@@ -518,8 +549,9 @@ export function judgeNight(sim: Sim, id: number, store: number): void {
  */
 function daybreak(sim: Sim, id: number): void {
   const { villagers } = sim;
-  const came = atCamp(villagers.state[id]!) || villagers.state[id] === VillagerState.Inside;
+  const came = atCamp(villagers.state[id]!) || villagers.state[id] === VillagerState.Inside || villagers.judged[id] === 1;
   villagers.foe[id] = -1;
+  villagers.judged[id] = 0;
   if (!came) {
     missMeal(sim, id);
     if (villagers.state[id] !== VillagerState.Dead) judgeNight(sim, id, -1);
@@ -672,7 +704,10 @@ function leaveClosedLand(sim: Sim): void {
       villagers.targetX[id] = villagers.x[id]!;
       villagers.targetY[id] = villagers.y[id]!;
     }
-    if (villagers.task[id] === NO_TASK) continue;
+    if (villagers.task[id] === NO_TASK) {
+      if (villagers.leave[id] !== Leave.None && (moved || !routeStands(map, villagers, id))) villagers.pathLength[id] = 0;
+      continue;
+    }
     const workTile = villagers.workTile[id]!;
     if (!stands(sim, id) || flow.next[workTile] === -1) stopTask(sim, id);
     else if ((moved || !routeStands(map, villagers, id)) && !planPath(sim, id, workTile)) stopTask(sim, id);
@@ -711,11 +746,89 @@ function doTask(sim: Sim, id: number): void {
 /**
  * Starts every villager's day at dawn. It runs before any villager moves, so
  * every dawn meal comes before any villager takes the day's first task, and
- * stocking cannot take it.
+ * stocking cannot take it. A levied man's day starts in the levy, and one
+ * dismissed in the night after his judgement starts his day as one who came home.
  */
 export function breakDay(sim: Sim): void {
-  const { state, count } = sim.villagers;
-  for (let id = 0; id < count; id++) if (state[id] !== VillagerState.Dead && atNight(state[id]!)) daybreak(sim, id);
+  const { state, leave, judged, count } = sim.villagers;
+  for (let id = 0; id < count; id++) {
+    if (state[id] === VillagerState.Dead) continue;
+    if (leave[id] === Leave.Levy) serveDawn(sim, id);
+    else if (atNight(state[id]!) || judged[id] === 1) daybreak(sim, id);
+  }
+}
+
+/**
+ * Starts a levied man's day where he stands, still levied. One whose night
+ * was never judged missed his meal and had his night with no house and no
+ * fire, as a settler who never reached the camp. One who came hungry eats now
+ * from the camp, if it has food.
+ */
+function serveDawn(sim: Sim, id: number): void {
+  const { villagers } = sim;
+  villagers.foe[id] = -1;
+  if (villagers.judged[id] === 0) {
+    missMeal(sim, id);
+    if (villagers.state[id] !== VillagerState.Dead) judgeNight(sim, id, -1);
+  } else if (villagers.missedMeals[id]! > 0) eat(sim, id, CAMP_STORE);
+  villagers.judged[id] = 0;
+}
+
+/**
+ * One tick of a levied man, by day and by night alike. He walks to a hut for a
+ * spear while he holds that task, then marches along the camp's flow field to
+ * the camp center and stands at the camp. There he takes his meal and his
+ * night the first tick of the night that finds him there, as a settler who
+ * sleeps at the camp, and fights on the levy's ground.
+ */
+function serve(sim: Sim, id: number, night: boolean, thinks: boolean): void {
+  const { map, flow, villagers } = sim;
+  const { state } = villagers;
+  if (villagers.task[id] !== NO_TASK) {
+    doTask(sim, id);
+    if (villagers.task[id] === NO_TASK && state[id] !== VillagerState.Dead) state[id] = VillagerState.Marching;
+    return;
+  }
+  if (state[id] !== VillagerState.Standing && state[id] !== VillagerState.Fighting) {
+    state[id] = VillagerState.Marching;
+    const centerX = (flow.goal % map.size) + 0.5;
+    const centerY = Math.floor(flow.goal / map.size) + 0.5;
+    if (villagers.x[id] !== centerX || villagers.y[id] !== centerY) {
+      stepHome(sim, id);
+      return;
+    }
+    state[id] = VillagerState.Standing;
+  }
+  if (night && villagers.judged[id] === 0) {
+    comeHome(sim, id, CAMP_STORE);
+    if (state[id] === VillagerState.Dead) return;
+  }
+  standGround(sim, id, thinks);
+}
+
+/**
+ * A levied man at the camp fights the hunting shambler nearest him within
+ * `LEVY_GROUND` tiles of the camp center, walking up until his blow reaches.
+ * With none there he walks back to the camp along its flow field, then to his
+ * spot. He does not chase a shambler off the ground.
+ */
+function standGround(sim: Sim, id: number, thinks: boolean): void {
+  const { map, flow, villagers, monsters } = sim;
+  const reach = villagerBlow(villagers, id).reach;
+  const foe = campFoe(sim, id, reach, LEVY_GROUND);
+  if (foe >= 0) {
+    villagers.state[id] = VillagerState.Fighting;
+    const foeX = monsters.x[foe]!;
+    const foeY = monsters.y[foe]!;
+    if ((villagers.x[id]! - foeX) ** 2 + (villagers.y[id]! - foeY) ** 2 > reach * reach) closeIn(sim, id, foeX, foeY, thinks);
+    return;
+  }
+  villagers.pathLength[id] = 0;
+  villagers.state[id] = VillagerState.Standing;
+  const centerX = (flow.goal % map.size) + 0.5;
+  const centerY = Math.floor(flow.goal / map.size) + 0.5;
+  if ((villagers.x[id]! - centerX) ** 2 + (villagers.y[id]! - centerY) ** 2 > CAMP_RADIUS * CAMP_RADIUS) stepHome(sim, id);
+  else stepToward(map, villagers, id, villagers.spotX[id]!, villagers.spotY[id]!);
 }
 
 /**
@@ -726,13 +839,19 @@ export function breakDay(sim: Sim): void {
  * household has a house sets out for it on the tick of its group and goes in.
  * The others walk to their spots at the camp. The choice is made only at dusk, so a home gained in the night
  * is first used the next night. At dawn every villager is idle again where it
- * stands, so one that was inside comes out on the tile it went in on.
+ * stands, so one that was inside comes out on the tile it went in on. While the
+ * levy stands it musters first, and each levied man serves in it instead.
  */
 export function moveVillagers(sim: Sim, night: boolean): void {
-  const { state, task, count } = sim.villagers;
+  const { state, task, leave, count } = sim.villagers;
   const group = sim.tick % THINK_GROUPS;
+  if (sim.levy.stands) muster(sim);
   for (let id = 0; id < count; id++) {
     if (state[id] === VillagerState.Dead) continue;
+    if (leave[id] !== Leave.None) {
+      serve(sim, id, night, id % THINK_GROUPS === group);
+      continue;
+    }
     if (night) {
       if (!atNight(state[id]!)) nightfall(sim, id);
       if (state[id] === VillagerState.GoingIn) goIn(sim, id, id % THINK_GROUPS === group);
@@ -750,7 +869,8 @@ export function moveVillagers(sim: Sim, night: boolean): void {
 
 /**
  * Removes the villager from the map for good, of `cause`, at this tick. It
- * gives its task up, as a cancelled one, and puts down what it carries. Its
+ * gives its task up, as a cancelled one, and puts down what it carries and its
+ * spear, and its leave ends. Its
  * row stays, so ids and households hold. Its place at a workplace opens to the
  * nearest villager without a job. When it was its household's last member, the house goes to
  * the next household without one. When it was the last villager, the
@@ -760,6 +880,8 @@ export function die(sim: Sim, id: number, cause: Cause): void {
   const { villagers } = sim;
   endTask(sim, id);
   if (villagers.carried[id] !== Good.None) putDownHeld(sim, id);
+  if (villagers.weapon[id] !== Good.None && putDown(sim, tileAt(sim.map, villagers.x[id]!, villagers.y[id]!), Good.Spear, 1)) villagers.weapon[id] = Good.None;
+  villagers.leave[id] = Leave.None;
   villagers.state[id] = VillagerState.Dead;
   villagers.cause[id] = cause;
   villagers.diedAt[id] = sim.tick;

@@ -630,20 +630,20 @@ describe('order changes', () => {
     expect([orders.sites.used, mirror.sites.used]).toEqual([4, 4]);
   });
 
-  it('list each changed site once as a slot, its anchor, its state, its work, its kind, and its places', () => {
+  it('list each changed site once as a slot, its anchor, its state, its work, its kind, its places, and its switches', () => {
     const map = plainMap(20);
     const orders = createOrders(map);
     applyOrder(map, orders, house(4, 4));
     applyOrder(map, orders, hut(12, 12));
     expect(Array.from(takeOrderChanges(orders).sites)).toEqual([
-      0, 4, 4, SiteState.Site, 0, Building.House, 0,
-      1, 12, 12, SiteState.Site, 0, Building.Hut, 0,
+      0, 4, 4, SiteState.Site, 0, Building.House, 0, 0,
+      1, 12, 12, SiteState.Site, 0, Building.Hut, 0, 0,
     ]);
     setSiteWork(orders, 1, 7);
     setSiteWork(orders, 1, 8);
     const { claims, sites } = takeOrderChanges(orders);
-    expect([claims.length, Array.from(sites)]).toEqual([0, [1, 12, 12, SiteState.Site, 8, Building.Hut, 0]]);
-    expect(SITE_CHANGE_STRIDE).toBe(7);
+    expect([claims.length, Array.from(sites)]).toEqual([0, [1, 12, 12, SiteState.Site, 8, Building.Hut, 0, 0]]);
+    expect(SITE_CHANGE_STRIDE).toBe(8);
   });
 
   it('list nothing after a refused order', () => {

@@ -18,7 +18,7 @@ import { Good, putDown, refreshStack } from '../sim/goods';
 import { NO_HOME } from '../sim/households';
 import { TileKind } from '../sim/map';
 import { Sex, nameOf } from '../sim/names';
-import { MAX_SITES, SiteState, applyOrder, createOrders } from '../sim/orders';
+import { MAX_SITES, SiteState, SiteSwitch, applyOrder, createOrders } from '../sim/orders';
 import { NO_STRAYS, type Sim, type StartingSettler, applyCommand, createSim, parseSettlers, populationFor, step } from '../sim/sim';
 import { STOCKING } from '../sim/stocking';
 import { CAMP_STORE, STORES } from '../sim/stores';
@@ -38,6 +38,9 @@ const task = (kind: TaskKind) => TASK_KINDS.indexOf(kind) + 1;
 function factsOf(sim: Sim): Facts {
   return { map: sim.map, orders: sim.orders, fields: sim.fields, camp: sim.camp, frame: frameOf(sim).frame };
 }
+
+/** An open map of 40 tiles a side. */
+const generateOpen = () => mapFrom(Array.from({ length: 40 }, () => '.'.repeat(40)));
 
 const settler = (facts: Facts, id: number) => readPanel({ kind: 'villager', id }, facts).rows.find((row) => row.label === 'Doing')!.value;
 
@@ -151,6 +154,9 @@ describe("a settler's panel", () => {
         health: Uint8Array.of(10),
         stockGoods: Uint8Array.of(carried),
         worn: Uint8Array.of(Good.None),
+        leaves: Uint8Array.of(0),
+        weapons: Uint8Array.of(Good.None),
+        levyStands: false,
         causes: Uint8Array.of(Cause.None),
         ages: Uint8Array.of(24),
         bornThisYear: 0,
@@ -310,6 +316,52 @@ const workersOf = (sim: Sim, slot: number) =>
 
 const nameOfId = (sim: Sim, id: number) => nameOf(sim.villagers.sex[id] as Sex, sim.villagers.name[id]!);
 
+describe('the levy in the panels', () => {
+  it("a workplace's Levy row reads that the bell calls its men, how many are levied while the levy stands, and its switch exempts them", () => {
+    const { sim, slot } = hutSettlement();
+    const hut: Selection = { kind: 'building', slot, anchor: sim.orders.sites.y[slot]! * sim.map.size + sim.orders.sites.x[slot]! };
+    const levy = () => readPanel(hut, factsOf(sim)).rows.find(({ label }) => label === 'Levy')!;
+    const men = workersOf(sim, slot).filter((id) => sim.villagers.sex[id] === Sex.Man).length;
+    expect(levy()).toMatchObject({ value: 'Called by the bell', buttons: [{ text: 'Exempt', name: 'Exempt from the levy', disabled: false }] });
+    applyCommand(sim, { kind: 'ringBell' });
+    expect(levy().value).toBe(`${men} levied`);
+    const command = levy().buttons![0]!.press();
+    expect(command).toEqual({ kind: 'setSwitch', slot, switch: SiteSwitch.Exempt, on: true });
+    applyCommand(sim, command);
+    step(sim);
+    expect(levy()).toMatchObject({ value: 'Exempt', buttons: [{ text: 'Call', name: 'Call to the levy' }] });
+    expect(levy().buttons![0]!.press()).toEqual({ kind: 'setSwitch', slot, switch: SiteSwitch.Exempt, on: false });
+  });
+
+  it("a levied man's panel says he is levied and what he does in the levy, and his Carries row names his spear", () => {
+    const sim = createSim(generateOpen(), { villagers: 2, monsters: 0, animals: false, strayNight: NO_STRAYS });
+    const hutX = (sim.camp % sim.map.size) + 6;
+    const hutY = Math.floor(sim.camp / sim.map.size);
+    expect(applyCommand(sim, { kind: 'place', building: Building.Spearmaker, x: hutX, y: hutY })).toMatchObject({ ok: true });
+    const slot = sim.orders.siteOf[at(sim.map, hutX, hutY)]!;
+    finishBuilding(sim, slot);
+    applyCommand(sim, { kind: 'setPlaces', slot, places: 0 });
+    sim.stores.held[Good.Spear - 1]![slot] = 1;
+    const row = (label: string) => readPanel({ kind: 'villager', id: 0 }, factsOf(sim)).rows.find((candidate) => candidate.label === label)!.value;
+    applyCommand(sim, { kind: 'ringBell' });
+    expect([row('Doing'), row('Carries')]).toEqual(['Levied, walking to fetch a spear', 'Nothing']);
+    while (sim.villagers.weapon[0] === Good.None) step(sim);
+    step(sim);
+    expect([row('Doing'), row('Carries')]).toEqual(['Levied, walking to the camp', 'A spear']);
+    while (sim.villagers.state[0] !== VillagerState.Standing) step(sim);
+    expect(row('Doing')).toBe('Levied, standing at the camp');
+    const standing = sim.villagers.x[0]!;
+    sim.villagers.x[0] = standing + 10;
+    expect(row('Doing')).toBe('Levied, walking to the camp');
+    sim.villagers.x[0] = standing;
+    sim.villagers.state[0] = VillagerState.Fighting;
+    expect(row('Doing')).toBe('Levied, fighting a shambler');
+    applyCommand(sim, { kind: 'ringBell' });
+    sim.villagers.carried[0] = Good.Log;
+    expect([row('Doing'), row('Carries')]).toEqual(['Idle', '1 log, spear']);
+  });
+});
+
 describe("a forager's hut's panel", () => {
   it('says what the hut does, names its two foragers in the order they came, and reads both its places filled', () => {
     const { sim, slot } = hutSettlement();
@@ -329,6 +381,7 @@ describe("a forager's hut's panel", () => {
             { text: '+', name: 'More places', disabled: true },
           ],
         },
+        { label: 'Levy', value: 'Called by the bell', buttons: [{ text: 'Exempt', name: 'Exempt from the levy', disabled: false }] },
       ],
     });
   });
@@ -347,7 +400,7 @@ describe("a forager's hut's panel", () => {
     };
 
     expect(press('Fewer places')).toEqual({ kind: 'setPlaces', slot, places: 1 });
-    expect(rows().map(({ value }) => value)).toEqual([nameOfId(sim, first!), '1 of 2']);
+    expect(rows().map(({ value }) => value)).toEqual([nameOfId(sim, first!), '1 of 2', 'Called by the bell']);
     expect(readPanel({ kind: 'villager', id: second! }, factsOf(sim)).rows.find(({ label }) => label === 'Job')!.value).toBe('None');
     expect(press('Fewer places')).toEqual({ kind: 'setPlaces', slot, places: 0 });
     expect(rows()[0]!.value).toBe('Nobody');
@@ -462,7 +515,7 @@ describe("a farm's panel and a farmer's panel", () => {
       note: 'Its farmers sow the fields within 20 tiles in spring and cut the crop once it is ripe.',
       rows: [
         { label: 'Farmers', value: `${nameOfId(sim, first!)} and ${nameOfId(sim, second!)}` },
-        { label: 'Places', value: '2 of 2' },
+        { label: 'Places', value: '2 of 2' }, { label: 'Levy', value: 'Called by the bell' },
         { label: 'Doing', value: 'Idle, no field within 20 tiles of the farm' },
         { label: 'Fields', value: 'None' },
         { label: 'This year', value: '0 food cut, 0 tiles lost' },
@@ -674,7 +727,7 @@ describe("a farm's panel of its fields and its years", () => {
     sim.stores.held[Good.Firewood - 1]![house] = 6;
     field(sim, x, y + 4, x + 1, y + 4);
     const selection: Selection = { kind: 'building', slot, anchor: at(sim.map, x, y) };
-    const years = () => readPanel(selection, factsOf(sim)).rows.slice(3).map(({ label, value }) => [label, value]);
+    const years = () => readPanel(selection, factsOf(sim)).rows.slice(4).map(({ label, value }) => [label, value]);
     runTo(sim, () => sim.tick === YEAR_TWO - 1);
     expect(sim.tally.cut).toBe(2);
     expect(years()).toEqual([['Fields', '2 cut'], ['This year', '8 food cut, 0 tiles lost']]);
@@ -691,7 +744,7 @@ describe("a hunter's lodge's panel and a hunter's panel", () => {
       kind: 'lodge',
       title: "Hunter's lodge",
       note: 'Its hunters hunt deer within 40 tiles and carry the food to the nearest store with room.',
-      rows: [{ label: 'Hunters', value: nameOfId(sim, hunter) }, { label: 'Places', value: '1 of 2' }],
+      rows: [{ label: 'Hunters', value: nameOfId(sim, hunter) }, { label: 'Places', value: '1 of 2' }, { label: 'Levy', value: 'Called by the bell' }],
     });
     expect(readPanel({ kind: 'villager', id: hunter }, factsOf(sim)).rows.find(({ label }) => label === 'Job')!.value).toBe('Hunter');
   });
@@ -759,6 +812,9 @@ function siteFacts() {
     health: new Uint8Array(tasks.length).fill(10),
     stockGoods: new Uint8Array(tasks.length),
     worn: new Uint8Array(tasks.length),
+    leaves: new Uint8Array(tasks.length),
+    weapons: new Uint8Array(tasks.length),
+    levyStands: false,
     causes: new Uint8Array(tasks.length),
     ages: new Uint8Array(tasks.length),
     bornThisYear: 0,
@@ -813,7 +869,7 @@ describe("a woodshed's panel and a woodcutter's panel", () => {
       note: 'Its woodcutter carries logs from the stockpiles within 30 tiles and splits each into 2 firewood.',
       rows: [
         { label: 'Woodcutter', value: nameOfId(sim, woodcutter) },
-        { label: 'Places', value: '1 of 1' },
+        { label: 'Places', value: '1 of 1' }, { label: 'Levy', value: 'Called by the bell' },
         { label: 'Firewood', value: '0 of 40' },
         { label: 'Doing', value: NO_LOG },
       ],
@@ -852,7 +908,7 @@ describe("a woodshed's panel and a woodcutter's panel", () => {
   it('says nobody works at a shed whose place the player emptied', () => {
     const { sim, slot, shed } = woodshedSettlement(0);
     applyCommand(sim, { kind: 'setPlaces', slot, places: 0 });
-    expect(readPanel(shed, factsOf(sim)).rows.filter(({ label }) => label !== 'Places' && label !== 'Firewood')).toEqual([
+    expect(readPanel(shed, factsOf(sim)).rows.filter(({ label }) => label !== 'Places' && label !== 'Levy' && label !== 'Firewood')).toEqual([
       { label: 'Woodcutter', value: 'Nobody' },
       { label: 'Doing', value: 'Nobody works here' },
     ]);
@@ -894,7 +950,7 @@ describe("a spearmaker's hut's panel and a spearmaker's panel", () => {
       note: 'Its spearmaker carries logs from the stockpiles within 30 tiles and makes 1 spear from each.',
       rows: [
         { label: 'Spearmaker', value: nameOfId(sim, spearmaker) },
-        { label: 'Places', value: '1 of 1' },
+        { label: 'Places', value: '1 of 1' }, { label: 'Levy', value: 'Called by the bell' },
         { label: 'Spears', value: '1 of 12' },
         { label: 'Doing', value: NO_LOG_FOR_SPEARS },
       ],
@@ -961,7 +1017,7 @@ describe("a tailor's hut's panel and a tailor's panel", () => {
       note: 'Its tailor carries hides from the stockpiles within 30 tiles and makes 1 piece of clothing from each 2.',
       rows: [
         { label: 'Tailor', value: nameOfId(sim, tailor) },
-        { label: 'Places', value: '1 of 1' },
+        { label: 'Places', value: '1 of 1' }, { label: 'Levy', value: 'Called by the bell' },
         { label: 'Clothing', value: '0 of 8' },
         { label: 'Doing', value: NO_HIDE },
       ],

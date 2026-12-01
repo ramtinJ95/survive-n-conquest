@@ -1,3 +1,4 @@
+import { ARMING } from './arming';
 import { BUILDING } from './building';
 import { ANYONE, EVERYONE, type Job } from './buildings';
 import { CARRYING } from './carrying';
@@ -56,7 +57,10 @@ export interface TaskKind {
  * first kind its job allows that has one open. A kind goes where its urgency
  * puts it, since every reader finds a kind's column value by its place here.
  */
-export const TASK_KINDS: readonly TaskKind[] = [EATING, STOCKING, WEARING, BUILDING, SUPPLYING, CARRYING, GATHERING, FORAGING, FETCHING_KILL, HUNTING, WORKSHOP, SOWING, FETCHING_CROP, CUTTING];
+export const TASK_KINDS: readonly TaskKind[] = [EATING, STOCKING, WEARING, BUILDING, SUPPLYING, CARRYING, GATHERING, FORAGING, FETCHING_KILL, HUNTING, WORKSHOP, SOWING, FETCHING_CROP, CUTTING, ARMING];
+
+/** The task column value of a levied man's walk to fetch a spear, which the bell gives and no idle villager takes. */
+export const ARMING_TASK = TASK_KINDS.indexOf(ARMING) + 1;
 
 /** Whether the villager may hold a task of this kind: anyone may eat, and only a villager who works does anything else, of its job or of any. */
 export function allows(sim: Sim, kind: TaskKind, id: number): boolean {

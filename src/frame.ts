@@ -14,6 +14,8 @@ export interface ClockSnapshot {
   readonly paused: boolean;
   /** True once the settlement has died out. The clock never moves again. */
   readonly over: boolean;
+  /** True from the bell that called the levy to the bell that dismissed it. */
+  readonly levyStands: boolean;
 }
 
 /**
@@ -80,6 +82,13 @@ export interface SimFrame extends ClockSnapshot {
   readonly stockGoods: Uint8Array;
   /** The `Good` each villager wears in id order, `Good.Clothing` or `Good.None`. */
   readonly worn: Uint8Array;
+  /** One `Leave` per villager in id order: `Leave.Levy` while it is levied, or `Leave.None`. */
+  readonly leaves: Uint8Array;
+  /** The `Good` each villager fights with in id order, `Good.Spear` or `Good.None`. */
+  readonly weapons: Uint8Array;
+  /** The levied men, and those of them who hold a spear, while the levy stands, or 0. */
+  readonly levyMen: number;
+  readonly levyArmed: number;
   /** One `Cause` per villager in id order: what it died of, or `Cause.None` while it lives. */
   readonly causes: Uint8Array;
   /** Each villager's age in whole years in id order: at the frame's tick, or at its death once it died. */
@@ -177,6 +186,9 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     speed: sim.speed,
     paused: sim.paused,
     over: sim.over,
+    levyStands: sim.levy.stands,
+    levyMen: sim.levy.men,
+    levyArmed: sim.levy.armed,
     villagers: positions(villagers, count),
     monsters: positions(sim.monsters, sim.monsters.used),
     monsterStates: sim.monsters.state.slice(0, sim.monsters.used),
@@ -207,6 +219,8 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     health: villagers.health.slice(0, count),
     stockGoods: villagers.stockGood.slice(0, count),
     worn: villagers.worn.slice(0, count),
+    leaves: villagers.leave.slice(0, count),
+    weapons: villagers.weapon.slice(0, count),
     causes: villagers.cause.slice(0, count),
     ages: agesOf(villagers, sim.tick),
     bornThisYear: sim.thisYear.born,
@@ -262,6 +276,8 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     frame.health,
     frame.stockGoods,
     frame.worn,
+    frame.leaves,
+    frame.weapons,
     frame.causes,
     frame.ages,
     frame.workplaceBroughtIn,
