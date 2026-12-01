@@ -1,5 +1,6 @@
 import { GROWN_AGE, ageAt } from './aging';
 import { ARMING } from './arming';
+import { isDawn, isNight } from './daylight';
 import { Good, putDownHeld } from './goods';
 import { NO_HOME, houseOf } from './households';
 import { fillPlaces } from './jobs';
@@ -8,6 +9,7 @@ import { SiteSwitch, switchedOn } from './orders';
 import type { Sim } from './sim';
 import { ARMING_TASK, endTask } from './tasks';
 import { Leave, VillagerState } from './villagerState';
+import { nightfall } from './villagers';
 
 /**
  * The levy: whether it stands, from the bell that called it to the bell that
@@ -61,7 +63,8 @@ function call(sim: Sim, id: number): void {
  * Ends a man's leave where he stands. He goes back to the place he kept, or
  * comes back with no job if he lost it, and keeps his spear. By day he is idle
  * until his next look for work. By night he goes home, or to the camp, as at a
- * dusk, and a man whose night was judged at the camp keeps that judgement.
+ * dusk, so a dawn that finds him on the way judges him as one who never came
+ * home, and a man whose night was judged at the camp keeps that judgement.
  */
 function release(sim: Sim, id: number): void {
   const { villagers } = sim;
@@ -74,6 +77,8 @@ function release(sim: Sim, id: number): void {
   villagers.workTile[id] = -1;
   villagers.pathLength[id] = 0;
   villagers.pathCursor[id] = 0;
+  // The dawn's own step judges the night just ended, so a man released before it is still out in that night.
+  if (isNight(sim.tick) || isDawn(sim.tick)) nightfall(sim, id);
 }
 
 /**

@@ -4,7 +4,7 @@ import { Building, Job } from './buildings';
 import { TICKS_PER_DAY, TICKS_PER_YEAR_OF_AGE, firstTickOf, seasonAt } from './calendar';
 import { CAMP_RADIUS } from './camp';
 import { BLOWS, LEVY_GROUND, villagerBlow } from './combat';
-import { dawnTick, isNight } from './daylight';
+import { dawnTick, isDawn, isNight } from './daylight';
 import { FORAGING } from './foraging';
 import { Good, putDown } from './goods';
 import { jobOf } from './jobs';
@@ -405,6 +405,19 @@ describe('the reviewed cases', () => {
     runUntil(sim, () => sim.villagers.judged[0] === 1, TICKS_PER_DAY);
     expect(isNight(sim.tick - 1)).toBe(true);
     expect(sim.stores.held[FOOD]![CAMP_STORE]).toBeLessThan(camp);
+  });
+
+  it('a man dismissed on his way to the camp just before the dawn is judged as one who never came home', () => {
+    const wide = 180;
+    const sim = createSim(mapFrom(Array.from({ length: wide }, () => '.'.repeat(wide))), population([{ members: [man(30), woman(28)] }]));
+    hutWith(sim, -80, 0, 1);
+    sim.tick = duskOf(4) - 1;
+    bell(sim);
+    runUntil(sim, () => isDawn(sim.tick), TICKS_PER_DAY);
+    expect([sim.villagers.judged[0], sim.villagers.weapon[0], sim.villagers.state[0] === VillagerState.Standing]).toEqual([0, Good.Spear, false]);
+    bell(sim);
+    step(sim);
+    expect([sim.villagers.missedMeals[0], sim.villagers.leave[0]]).toEqual([1, Leave.None]);
   });
 
   it('a spear made and a spear carried back count the same room in the hut, so it never holds more than 12', () => {

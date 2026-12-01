@@ -453,7 +453,7 @@ function atNight(state: number): boolean {
  * and plans its route on its think tick. One with no walk to the camp, or no
  * door, keeps a work tile of -1 and stays where it stands.
  */
-function nightfall(sim: Sim, id: number): void {
+export function nightfall(sim: Sim, id: number): void {
   const { map, villagers } = sim;
   endTask(sim, id);
   const home = houseOf(sim.households, villagers, id);
