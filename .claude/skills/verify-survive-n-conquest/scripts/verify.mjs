@@ -2940,6 +2940,7 @@ const EATING_WALK = 'Walking to the camp to eat';
 
 SCENARIOS.eating = async (session) => {
   const { reads, text, uiBoxes, skipOf, tunicPixels, click } = selectionDriver(session);
+  const { said } = siteDriver(session);
   const { food } = hungerDriver(session);
   const at = async (page) => clockText(await session.gameMinutes(page));
   const play = await session.open(CLIP, { record: true, search: EATING_SEARCH, clock: 'paused' });
@@ -2953,10 +2954,11 @@ SCENARIOS.eating = async (session) => {
   await page.keyboard.press('KeyG');
   await page.mouse.move(FORAGE_SPOTS.hut.x, FORAGE_SPOTS.hut.y, { steps: 3 });
   await page.mouse.click(FORAGE_SPOTS.hut.x, FORAGE_SPOTS.hut.y);
+  const placed = await said(page, /^Forager's hut site placed/);
   await page.keyboard.press('Escape');
   await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
   const siteCount = await page.getByRole('status', { name: "Forager's hut site" }).count();
-  session.check("the player's orders place the hut site", siteCount === 1, `${siteCount} forager's hut site labels at ${await at(page)}`);
+  session.check("the player's orders place the hut site", siteCount === 1, `${siteCount} forager's hut site labels at ${await at(page)}, after the status line read "${placed}"`);
 
   // Settlers who stand together make one patch of tunic, so the clicks aim at the fullest cells of 12 pixels.
   const select = async (shot) => {
@@ -9618,12 +9620,15 @@ SCENARIOS['empty-house'] = async (session) => {
   );
 
   const readings = [];
+  const heard = new Map();
   const watch = (until) =>
     session.runUntil(
       page,
       async () => {
         const read = await reads(page);
-        readings.push({ at: await at(page), household: read?.rows.Household ?? null, food: read ? Number.parseInt(read.rows.Food, 10) : null });
+        const when = await at(page);
+        readings.push({ at: when, household: read?.rows.Household ?? null, food: read ? Number.parseInt(read.rows.Food, 10) : null });
+        for (const line of await lines(page)) if (!heard.has(line)) heard.set(line, when);
         return null;
       },
       { every: 1, until },
@@ -9636,9 +9641,10 @@ SCENARIOS['empty-house'] = async (session) => {
   await session.still(page);
   await session.screenshot(page, 'empty-house-day6-0410');
   const dawnEnd = a.since();
-  const news = await lines(page);
+  const news = [...heard.keys()];
   const deaths = news.filter((line) => line.startsWith(`${dawn?.news}.`) && line.includes('died of old age'));
-  session.check(`the news names household 3's deaths of old age at ${dawn?.news}`, deaths.length > 0, deaths.join(' | ') || news.join(' | ') || 'no news');
+  const firstRead = (line) => `${line} by ${heard.get(line)}`;
+  session.check(`the news names household 3's deaths of old age at ${dawn?.news}`, deaths.length > 0, deaths.map(firstRead).join(' | ') || news.map(firstRead).join(' | ') || 'no news');
 
   await session.reach(page, EMPTY_STOPS.next);
   const nextStart = a.since();
