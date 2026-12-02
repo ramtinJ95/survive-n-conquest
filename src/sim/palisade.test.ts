@@ -288,6 +288,30 @@ describe('removing a segment', () => {
   });
 });
 
+describe('a shambler on a segment as it is finished', () => {
+  it('steps off it to the tile beside it on the camp’s side, and its trail starts there', () => {
+    const map = mapFrom(grass(32));
+    map.stackGood[at(map, 4, 4)] = Good.Log;
+    map.stackSize[at(map, 4, 4)] = 2;
+    const sim = createSim(map, { villagers: 1, monsters: 0, animals: false });
+    const campX = sim.flow.goal % 32;
+    const campY = Math.floor(sim.flow.goal / 32);
+    const [x, y] = [campX - 3, campY - 6];
+    applyCommand(sim, palisade(x, y));
+    const slot = slotAt(sim, x, y);
+    for (let tick = 0; tick < TICKS_PER_DAY && sim.orders.sites.work[slot]! < 99; tick++) step(sim);
+    expect(sim.villagers.task[0]).toBe(BUILD);
+    const row = strayOn(sim, x, y);
+    const east = sim.flow.walk[at(sim.map, x + 1, y)]!;
+    const south = sim.flow.walk[at(sim.map, x, y + 1)]!;
+    expect(south).toBeLessThan(east);
+    for (let tick = 0; tick < 10 && sim.orders.sites.state[slot] !== SiteState.Built; tick++) step(sim);
+    expect(sim.orders.sites.state[slot]).toBe(SiteState.Built);
+    expect([Math.floor(sim.monsters.x[row]!), Math.floor(sim.monsters.y[row]!)]).toEqual([x, y + 1]);
+    expect(sim.monsters.trail[0]).toBe(at(sim.map, x, y + 1));
+  });
+});
+
 describe('a villager on a segment as it is finished', () => {
   it('steps off it to the tile beside it on the camp’s side', () => {
     const map = mapFrom(grass(32));

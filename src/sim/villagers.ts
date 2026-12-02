@@ -674,15 +674,16 @@ function standOn(sim: Sim, xs: Float32Array, ys: Float32Array, id: number, fits:
 }
 
 /**
- * Moves a villager who stands on a finished palisade segment to the tile beside
- * it, sharing a side with it, whose walk to the camp is the shortest, so that
- * he comes off on the camp's side. Equally short walks go to the lowest tile.
- * Returns whether he moved; one with no such tile beside him is left to `standOn`.
+ * Moves a unit, a villager or a monster, that stands on a finished palisade
+ * segment to the tile beside it, sharing a side with it, whose walk to the
+ * camp is the shortest, so that it comes off on the camp's side. Equally short
+ * walks go to the lowest tile. Returns whether it moved; one with no such tile
+ * beside it is left to `standOn`.
  */
-function stepOffSegment(sim: Sim, id: number): boolean {
-  const { map, flow, orders, villagers } = sim;
+function stepOffSegment(sim: Sim, xs: Float32Array, ys: Float32Array, id: number): boolean {
+  const { map, flow, orders } = sim;
   const { size } = map;
-  const tile = tileAt(map, villagers.x[id]!, villagers.y[id]!);
+  const tile = tileAt(map, xs[id]!, ys[id]!);
   const slot = orders.siteOf[tile]!;
   if (slot < 0 || orders.sites.kind[slot] !== Building.Palisade || orders.sites.state[slot] !== SiteState.Built) return false;
   const x = tile % size;
@@ -694,8 +695,8 @@ function stepOffSegment(sim: Sim, id: number): boolean {
     if (best < 0 || flow.walk[near]! < flow.walk[best]! || (flow.walk[near] === flow.walk[best] && near < best)) best = near;
   }
   if (best < 0) return false;
-  villagers.x[id] = (best % size) + 0.5;
-  villagers.y[id] = (best - (best % size)) / size + 0.5;
+  xs[id] = (best % size) + 0.5;
+  ys[id] = (best - (best % size)) / size + 0.5;
   return true;
 }
 
@@ -716,8 +717,8 @@ function routeStands(map: TileMap, villagers: Villagers, id: number): boolean {
  * finished, before the next unit moves. Tasks on land that lost its walk to
  * the camp close. A villager or a monster that stands where no walk reaches
  * the camp moves to the nearest tile with one, as on the house or on land that
- * reached the camp only across its site. A villager on a palisade segment
- * steps off it to the camp's side, by `stepOffSegment`. An animal on the house moves to the
+ * reached the camp only across its site. A villager or a monster on a
+ * palisade segment steps off it to the camp's side, by `stepOffSegment`. An animal on the house moves to the
  * nearest grass or forest. A villager whose task fell, or whose work tile lost its
  * walk, gives the task up. One that moved, or whose route crossed what closed,
  * plans its route again.
@@ -727,7 +728,7 @@ function leaveClosedLand(sim: Sim): void {
   loseTasks(sim);
   for (let id = 0; id < villagers.count; id++) {
     if (villagers.state[id] === VillagerState.Dead) continue;
-    const moved = stepOffSegment(sim, id) || standOn(sim, villagers.x, villagers.y, id, reached);
+    const moved = stepOffSegment(sim, villagers.x, villagers.y, id) || standOn(sim, villagers.x, villagers.y, id, reached);
     if (moved) {
       villagers.targetX[id] = villagers.x[id]!;
       villagers.targetY[id] = villagers.y[id]!;
@@ -742,7 +743,9 @@ function leaveClosedLand(sim: Sim): void {
   }
   for (let row = 0; row < monsters.used; row++) {
     const state = monsters.state[row];
-    if (state !== MonsterState.Gone && standOn(sim, monsters.x, monsters.y, row, reached) && state !== MonsterState.Looping) settleTrail(sim, row);
+    if (state === MonsterState.Gone) continue;
+    const moved = stepOffSegment(sim, monsters.x, monsters.y, row) || standOn(sim, monsters.x, monsters.y, row, reached);
+    if (moved && state !== MonsterState.Looping) settleTrail(sim, row);
   }
   for (let row = 0; row < MAX_ANIMALS; row++) if (animals.state[row] !== AnimalState.Gone) standOn(sim, animals.x, animals.y, row, grazed);
 }
