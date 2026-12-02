@@ -2,15 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { BUILDING, finishBuilding } from './building';
 import { BUILDINGS, Building } from './buildings';
 import { TICKS_PER_DAY, firstTickOf, seasonAt } from './calendar';
-import { dawnTick } from './daylight';
+import { aim } from './combat';
+import { dawnTick, isDawn } from './daylight';
+import { type FlowField, createFlowField } from './flowField';
 import { Good } from './goods';
+import { gridVillagers } from './grid';
 import { TileKind, stepAllowed, tileAt } from './map';
 import { ALARM_REACH, CLEAR_OF, MonsterState, SHAMBLER_HEALTH, nearSettlement, strayTiles } from './monsters';
 import { type OrderCommand, type OrderOutcome, Claim, SiteState, applyOrder, createOrders, lineEffect, siteRefusal } from './orders';
 import { walkable } from './map';
 import { hash } from './noise';
 import { snapLine } from './line';
-import { type Sim, applyCommand, createSim, step } from './sim';
+import { NO_STRAYS, type Population, type Sim, applyCommand, createSim, step } from './sim';
 import { TASK_KINDS } from './tasks';
 import { at, mapFrom } from './testMaps';
 
@@ -387,5 +390,237 @@ describe('the divide test of a segment', () => {
       }
     }
     expect(refused).toBeGreaterThan(50);
+  });
+});
+
+const NIGHT_ALONE: Population = { villagers: 0, monsters: 0, animals: false, strayNight: NO_STRAYS };
+
+/**
+ * Rock, 40 tiles a side, with a corridor down column 19 from the north edge to
+ * a room round the camp at (19, 19), a tile on row 10 for a segment, and a way
+ * round that tile: east along row 9 for `round` tiles, two tiles down, and back
+ * along row 11. From (19, 2) the walk to the camp across row 10 is 17 tiles,
+ * and the way round is `2 * round` tiles longer.
+ */
+function detour(round: number): string[] {
+  return Array.from({ length: 40 }, (_, y) =>
+    Array.from({ length: 40 }, (_, x) => {
+      const corridor = x === 19 && y >= 1 && y <= 17;
+      const room = y >= 18 && y <= 22 && x >= 15 && x <= 25;
+      const way = ((y === 9 || y === 11) && x >= 19 && x <= 19 + round) || (y === 10 && x === 19 + round);
+      return corridor || room || way ? '.' : '#';
+    }).join(''),
+  );
+}
+
+/** A segment finished on (19, 10) of `detour(round)`, and a stray on (19, 2) at the dusk of day 7. */
+function atTheWall(round: number, population: Population = NIGHT_ALONE) {
+  const sim = createSim(mapFrom(detour(round)), population);
+  expect(sim.camp).toBe(at(sim.map, 19, 19));
+  standing(sim, palisade(19, 10));
+  sim.tick = duskOf(7);
+  return { sim, row: strayOn(sim, 19, 2), slot: slotAt(sim, 19, 10), segment: at(sim.map, 19, 10) };
+}
+
+/** Steps until the stray stands on the last tile before the camp's, or the night ends, and returns the tiles it entered and whether it was ever breaking. */
+function walkIn(sim: Sim, row: number) {
+  const here = () => tileAt(sim.map, sim.monsters.x[row]!, sim.monsters.y[row]!);
+  const entered = new Set<number>();
+  let broke = false;
+  for (let tick = 0; tick < 1000 && sim.monsterFlow.next[here()] !== sim.camp; tick++) {
+    step(sim);
+    entered.add(here());
+    broke ||= sim.monsters.state[row] === MonsterState.Breaking;
+  }
+  expect(sim.monsterFlow.next[here()]).toBe(sim.camp);
+  return { entered, broke };
+}
+
+/**
+ * Finishes a ring of segments round the box from (x0, y0) to (x1, y1), which
+ * shuts the land inside off from the camp. The divide test refuses the segment
+ * that would close a ring, so the land inside is water while the ring is
+ * ordered, a change the routes are never told of.
+ */
+function ring(sim: Sim, x0: number, y0: number, x1: number, y1: number): void {
+  const inside: number[] = [];
+  for (let y = y0 + 1; y < y1; y++) for (let x = x0 + 1; x < x1; x++) inside.push(at(sim.map, x, y));
+  const kinds = inside.map((tile) => sim.map.kinds[tile]!);
+  for (const tile of inside) sim.map.kinds[tile] = TileKind.Water;
+  for (const line of [palisade(x0, y0, x1, y0), palisade(x0, y1, x1, y1), palisade(x0, y0 + 1, x0, y1 - 1), palisade(x1, y0 + 1, x1, y1 - 1)]) {
+    expect(applyCommand(sim, line)).toMatchObject({ ok: true, refused: 0 });
+  }
+  inside.forEach((tile, i) => (sim.map.kinds[tile] = kinds[i]!));
+  standing(sim, palisade(x0, y0));
+}
+
+describe('a shambler whose way round a segment is long', () => {
+  it('walks round by a way 18 tiles longer than the way across the segment, and breaks the segment when the way round is 20 tiles longer', () => {
+    const short = atTheWall(9);
+    const round = walkIn(short.sim, short.row);
+    expect(round.broke).toBe(false);
+    expect(round.entered.has(at(short.sim.map, 28, 10))).toBe(true);
+    expect(round.entered.has(short.segment)).toBe(false);
+    expect(short.sim.orders.sites.health[short.slot]).toBe(40);
+
+    const long = atTheWall(10);
+    const through = walkIn(long.sim, long.row);
+    expect(through.broke).toBe(true);
+    expect(through.entered.has(long.segment)).toBe(true);
+    expect(through.entered.has(at(long.sim.map, 29, 10))).toBe(false);
+    expect(long.sim.tally.segmentsFallen).toBe(1);
+  });
+
+  it('stands before the segment and strikes it 2 every 20 ticks, and the 20th blow fells it 380 ticks after the first, when the shambler walks in', () => {
+    const { sim, row, slot, segment } = atTheWall(10);
+    let first = -1;
+    const health: number[] = [];
+    for (let tick = 0; tick < 1000 && sim.orders.sites.state[slot] === SiteState.Built; tick++) {
+      step(sim);
+      if (first < 0 && sim.monsters.state[row] === MonsterState.Breaking) {
+        first = tick;
+        expect([sim.monsters.x[row], sim.monsters.y[row]]).toEqual([19.5, 9.5]);
+      }
+      if (first >= 0) health.push(sim.orders.sites.health[slot]!);
+    }
+    expect(first).toBeGreaterThan(0);
+    expect(health).toEqual(Array.from({ length: 381 }, (_, after) => 38 - 2 * Math.floor(after / 20)));
+    expect([sim.orders.sites.state[slot], sim.map.kinds[segment], sim.segments[segment]]).toEqual([SiteState.Free, TileKind.Grass, 0]);
+    expect(sim.tally.segmentsFallen).toBe(1);
+    expect([sim.monsters.x[row], sim.monsters.y[row]]).toEqual([19.5, 9.5]);
+    step(sim);
+    expect(sim.monsters.state[row]).toBe(MonsterState.Walking);
+    expect(sim.monsters.y[row]).toBeGreaterThan(9.5);
+  });
+
+  it('leaves its fallen segment’s tile open in both fields, as fields built fresh on the map are', () => {
+    const { sim, slot } = atTheWall(10);
+    for (let tick = 0; tick < 1000 && sim.orders.sites.state[slot] === SiteState.Built; tick++) step(sim);
+    expect(sim.tally.segmentsFallen).toBe(1);
+    const { size } = sim.map;
+    const offStep = (flow: FlowField) =>
+      Array.from(flow.next.keys()).filter((tile) => {
+        const to = flow.next[tile]!;
+        if (to === -1 || tile === sim.camp) return false;
+        const length = Math.hypot((tile % size) - (to % size), Math.floor(tile / size) - Math.floor(to / size));
+        return length > 1.5 || flow.walk[tile] !== flow.walk[to]! + length;
+      });
+    for (const [flow, fresh] of [[sim.flow, createFlowField(sim.map, sim.camp)], [sim.monsterFlow, createFlowField(sim.map, sim.camp, sim.segments)]] as const) {
+      expect(Array.from(flow.walk)).toEqual(Array.from(fresh.walk));
+      expect(offStep(flow)).toEqual([]);
+    }
+  });
+
+  it('leaves the segment it strikes for a settler on its side who comes into sight, and chases him', () => {
+    const { sim, row, slot } = atTheWall(10, { ...NIGHT_ALONE, villagers: 1 });
+    for (let tick = 0; tick < 1000 && sim.monsters.state[row] !== MonsterState.Breaking; tick++) step(sim);
+    for (let tick = 0; tick < 50; tick++) step(sim);
+    const health = sim.orders.sites.health[slot]!;
+    expect(health).toBeLessThan(40);
+    sim.villagers.x[0] = 25.5;
+    sim.villagers.y[0] = 9.5;
+    for (let tick = 0; tick < 20; tick++) step(sim);
+    expect([sim.monsters.state[row], sim.monsters.target[row]]).toEqual([MonsterState.Attacking, 0]);
+    expect(sim.monsters.x[row]).toBeGreaterThan(20);
+    expect(sim.orders.sites.health[slot]).toBe(health);
+  });
+
+  it('turns back at dawn and stands where a segment built on its trail stops it, until daylight kills it', () => {
+    const sim = createSim(mapFrom(grass(64)), NIGHT_ALONE);
+    sim.tick = duskOf(7);
+    const row = strayOn(sim, sim.camp % 64, 4);
+    for (let tick = 0; tick < 2000 && !isDawn(sim.tick); tick++) step(sim);
+    expect(sim.monsters.y[row]).toBeGreaterThan(20);
+    standing(sim, palisade(6, 15, 58, 15));
+    const dawn = sim.tick;
+    let northmost = Infinity;
+    while (sim.monsters.state[row] !== MonsterState.Gone && sim.tick < dawn + 1000) {
+      step(sim);
+      if (sim.monsters.state[row] !== MonsterState.Gone) northmost = Math.min(northmost, sim.monsters.y[row]!);
+    }
+    expect(northmost).toBe(16.5);
+    expect(sim.tick).toBe(dawn + 451);
+  });
+});
+
+describe('the side of a shambler', () => {
+  /** Open grass, 48 tiles a side, with two rings of segments north east of the camp, each round 3 by 3 tiles that only the monsters reach. */
+  function pockets() {
+    const sim = createSim(mapFrom(grass(48)), { villagers: 2, monsters: 0, animals: false, strayNight: NO_STRAYS });
+    ring(sim, 31, 3, 35, 7);
+    ring(sim, 37, 3, 41, 7);
+    return sim;
+  }
+  /** Stands the shambler of row 0 and the settlers where the pairs say, lists the settlers, and lets the shambler pick its victim. */
+  function aimFrom(sim: Sim, [x, y]: readonly [number, number], ...settlers: (readonly [number, number])[]): number {
+    strayOn(sim, x, y);
+    settlers.forEach(([sx, sy], id) => {
+      sim.villagers.x[id] = sx + 0.5;
+      sim.villagers.y[id] = sy + 0.5;
+    });
+    gridVillagers(sim);
+    aim(sim, 0);
+    return sim.monsters.target[0]!;
+  }
+
+  it('is the land the settlers reach, shut off from what segments enclose, which the monsters’ field still reaches', () => {
+    const sim = pockets();
+    const inside = at(sim.map, 33, 5);
+    expect([sim.flow.next[inside], sim.monsterFlow.next[inside] === -1]).toEqual([-1, false]);
+    expect(aimFrom(sim, [30, 5], [33, 5], [40, 20])).toBe(-1);
+    expect(sim.monsters.state[0]).toBe(MonsterState.Walking);
+    expect(aimFrom(sim, [30, 5], [33, 5], [30, 8])).toBe(1);
+    expect(aimFrom(sim, [30, 5], [30, 8], [33, 5])).toBe(0);
+    sim.villagers.x[0] = 33.5;
+    sim.villagers.y[0] = 5.5;
+    gridVillagers(sim);
+    aim(sim, 0);
+    expect([sim.monsters.target[0], sim.monsters.state[0]]).toEqual([-1, MonsterState.Walking]);
+  });
+
+  it('inside a ring is the land inside it, and neither the land outside nor inside another ring', () => {
+    const sim = pockets();
+    expect(aimFrom(sim, [34, 5], [32, 4], [40, 20])).toBe(0);
+    expect(aimFrom(sim, [34, 5], [38, 5], [36, 5])).toBe(-1);
+    expect(aimFrom(sim, [38, 5], [34, 5], [40, 5])).toBe(1);
+  });
+
+  it('inside a ring takes in the land beyond a wall of segments inside it once a segment of the wall is taken down', () => {
+    const sim = createSim(mapFrom(grass(48)), { villagers: 1, monsters: 0, animals: false, strayNight: NO_STRAYS });
+    standing(sim, palisade(34, 4, 34, 6));
+    ring(sim, 31, 3, 37, 7);
+    expect(aimFrom(sim, [33, 5], [35, 5])).toBe(-1);
+    applyCommand(sim, { kind: 'removeSegment', slot: slotAt(sim, 34, 5) });
+    expect(sim.flow.next[at(sim.map, 34, 5)]).toBe(-1);
+    expect(aimFrom(sim, [33, 5], [35, 5])).toBe(0);
+  });
+});
+
+describe('the two fields', () => {
+  it('take a settler home round a segment that the monsters’ field leads a shambler across', () => {
+    const { sim, segment } = atTheWall(10, { ...NIGHT_ALONE, villagers: 1 });
+    const before = at(sim.map, 19, 9);
+    expect([sim.flow.next[before], sim.monsterFlow.next[before]]).toEqual([at(sim.map, 20, 9), segment]);
+    sim.monsters.state[0] = MonsterState.Gone;
+    sim.villagers.x[0] = 19.5;
+    sim.villagers.y[0] = 3.5;
+    const entered = new Set<number>();
+    for (let tick = 0; tick < 1000 && tileAt(sim.map, sim.villagers.x[0]!, sim.villagers.y[0]!) !== sim.camp; tick++) {
+      step(sim);
+      entered.add(tileAt(sim.map, sim.villagers.x[0]!, sim.villagers.y[0]!));
+    }
+    expect(entered.has(sim.camp)).toBe(true);
+    expect(entered.has(at(sim.map, 29, 10))).toBe(true);
+    expect(entered.has(segment)).toBe(false);
+  });
+
+  it('let a stray come out on land that only the monsters’ field reaches', () => {
+    const sim = createSim(mapFrom(grass(96)), NIGHT_ALONE);
+    const campX = sim.camp % 96;
+    const campY = Math.floor(sim.camp / 96);
+    ring(sim, campX + 32, campY - 2, campX + 36, campY + 2);
+    const inside = at(sim.map, campX + 34, campY);
+    expect(sim.flow.next[inside]).toBe(-1);
+    expect(Array.from(sim.monsters.candidates.subarray(0, strayTiles(sim, false)))).toContain(inside);
   });
 });

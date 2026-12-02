@@ -3,7 +3,7 @@ import { finishBuilding } from './building';
 import { Building } from './buildings';
 import { TICKS_PER_DAY, firstTickOf, seasonAt } from './calendar';
 import { CAMP_RADIUS } from './camp';
-import { BLOWS, CAMP_GROUND, HEAL, SIGHT, VILLAGER_HEALTH, aim, healWounds, strike } from './combat';
+import { BLOWS, CAMP_GROUND, HEAL, SIGHT, VILLAGER_HEALTH, aim, healWounds, onTheHunt, strike } from './combat';
 import { dawnTick, isDawn } from './daylight';
 import { gridVillagers } from './grid';
 import { generateMap } from './mapgen';
@@ -415,5 +415,14 @@ describe('a game with strays', () => {
     }
     expect(game.monsters.target.some((target) => target >= 0)).toBe(true);
     expect(strayTicks).toBeGreaterThan(500);
+  });
+});
+
+describe('a shambler on the hunt', () => {
+  it('is one walking, attacking or breaking, and never one gone, turning back or looping', () => {
+    const hunting = Object.entries(MonsterState)
+      .filter(([, state]) => onTheHunt(state))
+      .map(([name]) => name);
+    expect(hunting).toEqual(['Walking', 'Attacking', 'Breaking']);
   });
 });

@@ -3,7 +3,7 @@ import { type Animals, createAnimals, moveAnimals } from './animals';
 import { type SiteTasks, createSiteTasks, resetSite, takeDownSegment } from './building';
 import { TICKS_PER_SECOND, startsYear } from './calendar';
 import { campTile } from './camp';
-import { strike } from './combat';
+import { type Regions, createRegions, strike } from './combat';
 import { isDawn, isNight } from './daylight';
 import { DAWN } from './dawn';
 import { VILLAGER_ROWS } from './villagerState';
@@ -245,6 +245,8 @@ export interface Tally {
   spoiledOnFields: number;
   /** Field tiles whose crop the frost killed. */
   lost: number;
+  /** Palisade segments that shamblers' blows felled. */
+  segmentsFallen: number;
 }
 
 export interface Sim {
@@ -254,8 +256,17 @@ export interface Sim {
   readonly camp: number;
   /** Routes to the camp, for the villagers and for the benchmark's looping monsters. */
   readonly flow: FlowField;
-  /** Routes to the camp for a shambler's walk in, its chase round what blocks it, and a stray's spawn rule. */
+  /**
+   * Routes to the camp for a shambler's walk in, its chase round what blocks
+   * it, and a stray's spawn rule. It crosses the palisade's segments at a cost,
+   * so it reaches the camp from all the land that reaches it however the
+   * palisade is drawn.
+   */
   readonly monsterFlow: FlowField;
+  /** 1 on each tile where a finished palisade segment stands, shared with `monsterFlow`. */
+  readonly segments: Uint8Array;
+  /** Scratch for the side rule of a shambler's victim. Not part of the simulation's state. */
+  readonly regions: Regions;
   readonly tileChanges: TileChanges;
   readonly villagers: Villagers;
   readonly households: Households;
@@ -348,6 +359,7 @@ export function createSim(source: TileMap, population: Population): Sim {
   const map = copyMap(source);
   const camp = campTile(map);
   const flow = createFlowField(map, camp);
+  const segments = new Uint8Array(map.size * map.size);
   const villagers = createVillagers();
   const households = createHouseholds();
   settle(map.seed, population, map, flow, villagers, households);
@@ -356,7 +368,9 @@ export function createSim(source: TileMap, population: Population): Sim {
     map,
     camp,
     flow,
-    monsterFlow: createFlowField(map, camp),
+    monsterFlow: createFlowField(map, camp, segments),
+    segments,
+    regions: createRegions(map.size * map.size),
     tileChanges: createTileChanges(map.size * map.size),
     villagers,
     households,
@@ -394,6 +408,7 @@ export function createSim(source: TileMap, population: Population): Sim {
       lost: 0,
       killed: 0,
       shamblersKilled: 0,
+      segmentsFallen: 0,
     },
     thisYear: { born: 0, died: 0 },
     workplaceYears: createWorkplaceYears(),

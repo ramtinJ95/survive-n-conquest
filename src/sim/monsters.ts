@@ -12,9 +12,11 @@ import type { Sim } from './sim';
  * What a monster is doing. A row that is `Gone` holds no monster, and the next
  * stray takes the lowest such row. `Looping` is the benchmark's load: it walks
  * to the camp and comes back in at the map's edge without end. A shambler that
- * walks toward the camp and sees a villager in the open is `Attacking` it.
+ * walks toward the camp and sees a villager in the open is `Attacking` it. One
+ * that stands because the next tile of its walk in is a palisade segment is
+ * `Breaking` the segment.
  */
-export const MonsterState = { Gone: 0, Walking: 1, TurningBack: 2, Looping: 3, Attacking: 4 } as const;
+export const MonsterState = { Gone: 0, Walking: 1, TurningBack: 2, Looping: 3, Attacking: 4, Breaking: 5 } as const;
 export type MonsterState = (typeof MonsterState)[keyof typeof MonsterState];
 
 /** The most monsters on a map at once: the design's late assault. */
@@ -258,7 +260,8 @@ export function campSide(sim: Sim, x: number, y: number): Side {
  * One tick of a shambler's walk, `SHAMBLER_STEP` tiles from tile center to tile
  * center, in along the monsters' field or back along its trail. It stands on
  * the last tile of its walk before the camp's, beside the fire, at the tile it
- * came out on, and where a building now stands in its way.
+ * came out on, and where a building now stands in its way. Where the next tile
+ * of its walk in is a palisade segment it stands too, `Breaking` it.
  */
 function shamble(sim: Sim, row: number): void {
   const { map, monsterFlow, monsters } = sim;
@@ -275,7 +278,12 @@ function shamble(sim: Sim, row: number): void {
       const here = tileAt(map, x[row]!, y[row]!);
       const apart = Math.max(Math.abs((here % size) - (to % size)), Math.abs(Math.floor(here / size) - Math.floor(to / size)));
       if (here !== to && (apart > 1 || !stepAllowed(map, here, to))) return;
-    } else if (to < 0 || to === monsterFlow.goal) return;
+    } else if (to < 0 || to === monsterFlow.goal) {
+      return;
+    } else if (sim.segments[to] === 1) {
+      monsters.state[row] = MonsterState.Breaking;
+      return;
+    }
     const toX = (to % size) + 0.5;
     const toY = Math.floor(to / size) + 0.5;
     const dx = toX - x[row]!;
@@ -352,6 +360,12 @@ function turnBack(sim: Sim, row: number): void {
   const at = monsters.trail[row * TRAIL + length - 1]!;
   const centered = monsters.x[row] === (at % size) + 0.5 && monsters.y[row] === Math.floor(at / size) + 0.5;
   if (centered && length > 1) monsters.trailLength[row] = length - 1;
+}
+
+/** The next tile of a shambler's walk in: the monsters' field's next tile from the last tile of its trail. */
+export function nextTileIn(sim: Sim, row: number): number {
+  const { monsters } = sim;
+  return sim.monsterFlow.next[monsters.trail[row * TRAIL + monsters.trailLength[row]! - 1]!]!;
 }
 
 /** Takes a shambler off the map. Its row is free for the next stray. */

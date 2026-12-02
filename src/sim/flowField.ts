@@ -33,6 +33,8 @@ export interface FlowField {
    * that segments stop. In either a segment blocks a corner.
    */
   readonly segments: Uint8Array | null;
+  /** How many times the field changed, so that what is worked out from it knows when to work it out again. */
+  changes: number;
   /**
    * The first `gainedCount` are the tiles that gained a walk to the goal since
    * whoever reads them last set `gainedCount` to 0. A rebuild lists every tile
@@ -89,6 +91,7 @@ function spread(map: TileMap, flow: FlowField): void {
 /** Builds the whole field again in place, as a tile that stops walkers needs. */
 export function rebuildFlowField(map: TileMap, flow: FlowField): void {
   const { goal, walk, next, entrances } = flow;
+  flow.changes += 1;
   walk.fill(Infinity);
   next.fill(-1);
   flow.entranceCount = 0;
@@ -111,6 +114,7 @@ export function createFlowField(map: TileMap, goal: number, segments: Uint8Array
     entrances: new Int32Array(entryBandTiles(map.size)),
     entranceCount: 0,
     segments,
+    changes: 0,
     gained: new Int32Array(tiles),
     gainedCount: 0,
     lost: new Int32Array(tiles),
@@ -135,6 +139,7 @@ export function openFlowTile(map: TileMap, flow: FlowField, tile: number): void 
   const { size } = map;
   const x = tile % size;
   const y = (tile - x) / size;
+  flow.changes += 1;
   for (let ny = Math.max(y - 1, 0); ny <= Math.min(y + 1, size - 1); ny++) {
     for (let nx = Math.max(x - 1, 0); nx <= Math.min(x + 1, size - 1); nx++) {
       const neighbor = ny * size + nx;
@@ -156,6 +161,7 @@ export function openFlowTile(map: TileMap, flow: FlowField, tile: number): void 
 export function closeFlowTiles(map: TileMap, flow: FlowField, tiles: Int32Array, count: number): void {
   const { size } = map;
   const { walk, next, stale, entrances, segments } = flow;
+  flow.changes += 1;
   let staleCount = 0;
   for (let i = 0; i < count; i++) {
     const tile = tiles[i]!;
