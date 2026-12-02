@@ -2,6 +2,7 @@ import type { PerspectiveCamera } from 'three';
 import { ORDER_COLORS, type OrderMarks, Preview } from '../render/orderMarks';
 import { createPicker, type PickedTile } from '../render/pick';
 import { BUILDINGS, Building, type BuildingName, footprintStart } from '../sim/buildings';
+import { type Line, lineX, lineY, snapLine } from '../sim/line';
 import type { TileMap } from '../sim/map';
 import {
   MAX_SITES,
@@ -12,10 +13,12 @@ import {
   type Orders,
   type Refusal,
   areaEffect,
+  lineEffect,
   siteRefusal,
   siteTileProblem,
 } from '../sim/orders';
 import type { SimFrame } from '../frame';
+import { Good } from '../sim/goods';
 import { BUILDING_WORDS, capital } from './buildings';
 import './orders.css';
 
@@ -31,8 +34,11 @@ interface ToolLook {
   readonly icon: string;
 }
 
-/** A tool that marks the tiles a drag covers, or one that places a building with a click. */
-export type Tool = (ToolLook & { readonly id: AreaOrder }) | (ToolLook & { readonly id: BuildingName; readonly building: Building });
+/** A tool that marks the tiles a drag covers, one that places a building with a click, or the palisade's, which places a segment on each tile of the line a drag draws. */
+export type Tool =
+  | (ToolLook & { readonly id: AreaOrder })
+  | (ToolLook & { readonly id: Exclude<BuildingName, 'palisade'>; readonly building: Building })
+  | (ToolLook & { readonly id: 'palisade' });
 
 export const TOOLS: readonly Tool[] = [
   {
@@ -145,6 +151,14 @@ export const TOOLS: readonly Tool[] = [
     icon: '<path d="M4 11.5 12 5l8 6.5"/><path d="M6 10v10h12V10"/><path d="M10.5 20v-4.5h3V20"/><path d="M3 20h18"/>',
   },
   {
+    id: 'palisade',
+    label: 'Palisade',
+    codes: ['KeyN'],
+    key: 'N',
+    hint: `Drag along a row, a column, or a diagonal to draw a palisade: a segment of ${BUILDINGS[Building.Palisade].needs[Good.Log]} logs on each tile.`,
+    icon: '<path d="M5.5 20V8.5L7.5 5l2 3.5V20"/><path d="M10 20V8.5L12 5l2 3.5V20"/><path d="M14.5 20V8.5l2-3.5 2 3.5V20"/><path d="M4 16h16"/>',
+  },
+  {
     id: 'cancel',
     label: 'Cancel',
     codes: ['Delete', 'Backspace'],
@@ -186,11 +200,12 @@ const REFUSALS: Readonly<Record<Refusal, (site: RefusedSite) => string>> = {
   goods: () => 'Goods lie on the site.',
   uneven: ({ side }) => `The ground is too steep. Its ${TILE_COUNTS[side * side] ?? side * side} tiles may differ by ${MAX_SITE_RISE} m at most.`,
   divides: ({ noun }) => `The ${noun} would cut land off from the camp.`,
+  walled: () => 'It would leave a palisade segment with no free side to build it from.',
   full: () => `The map holds ${MAX_SITES} buildings and sites at most.`,
 };
 
 /** Refusals that belong to the whole site rather than to some of its tiles. */
-const WHOLE_SITE: ReadonlySet<Refusal> = new Set(['off-map', 'uneven', 'divides', 'full']);
+const WHOLE_SITE: ReadonlySet<Refusal> = new Set(['off-map', 'uneven', 'divides', 'walled', 'full']);
 
 /** The kind of the first site or building found on the footprint of a `building` anchored on (x, y), or null. */
 function blockerOn(map: TileMap, orders: Orders, building: Building, x: number, y: number): Building | null {
@@ -242,15 +257,69 @@ export function sitePreview(map: TileMap, orders: Orders, building: Building, x:
   return { footprint: { x0, y0, side }, tiles, kinds, line, refused: refusal !== null };
 }
 
+/** What the preview of the palisade tool draws on each tile of the line under a drag, or under the pointer, and what it says. */
+export interface LinePreview {
+  readonly tiles: readonly number[];
+  readonly kinds: readonly Preview[];
+  readonly line: string;
+  readonly refused: boolean;
+}
+
+const segments = (count: number) => plural(count, 'palisade segment', 'palisade segments');
+/** The tiles of a line that refuse a segment, after the count of segments, or nothing when every tile takes one. */
+const tookNone = (count: number, done: boolean) => (count === 0 ? '' : ` ${plural(count, 'tile', 'tiles')} of the line ${done ? 'took' : count === 1 ? 'takes' : 'take'} none.`);
+
+/** The first tile of a line that takes no segment, and why, or null when every tile takes one. */
+function firstRefused(map: TileMap, orders: Orders, line: Line): { readonly tile: number; readonly refusal: Refusal } | null {
+  let first: { tile: number; refusal: Refusal } | null = null;
+  lineEffect(map, orders, line, (tile, refusal) => {
+    if (refusal !== null && first === null) first = { tile, refusal };
+  });
+  return first;
+}
+
+/** Why no segment of a line fits, in words, after `Cannot build here.`, from its first tile that refuses one. */
+function lineRefusedWords(map: TileMap, orders: Orders, line: Line, refusal: Refusal): string {
+  const first = firstRefused(map, orders, line);
+  const at = first ?? { tile: line.y * map.size + line.x, refusal };
+  return refusedWords(map, orders, Building.Palisade, at.tile % map.size, Math.floor(at.tile / map.size), at.refusal);
+}
+
+/**
+ * The preview of the palisade's line from the tile (x0, y0) toward (x1, y1), by the simulation's own rules on the
+ * main thread's copy of the orders: each tile that takes a segment fits and each that takes none blocks, checked in
+ * the order the command checks them. A line of one tile under a resting pointer says what a click or a drag does.
+ */
+export function linePreview(map: TileMap, orders: Orders, x0: number, y0: number, x1: number, y1: number, dragging: boolean): LinePreview {
+  const line = snapLine(x0, y0, x1, y1);
+  const tiles: number[] = [];
+  const kinds: Preview[] = [];
+  let first: Refusal | null = null;
+  let refusedCount = 0;
+  const fits = lineEffect(map, orders, line, (tile, refusal) => {
+    tiles.push(tile);
+    kinds.push(refusal === null ? Preview.Fits : Preview.Blocks);
+    if (refusal === null) return;
+    first ??= refusal;
+    refusedCount++;
+  });
+  if (fits === 0) return { tiles, kinds, line: lineRefusedWords(map, orders, line, first ?? 'off-map'), refused: true };
+  const words = dragging
+    ? `Release to place ${segments(fits)}.${tookNone(refusedCount, false)}`
+    : 'Click to place a palisade segment here, or drag to draw a line of them.';
+  return { tiles, kinds, line: words, refused: false };
+}
+
 /** The order a press of the main button sends, from the tile it went down on to the tile it came up on, or null when it sends none. */
 export function orderFor(tool: Tool, from: PickedTile, to: PickedTile): OrderCommand | null {
+  if (tool.id === 'palisade') return from.onMap ? { kind: 'palisade', x0: from.x, y0: from.y, x1: to.x, y1: to.y } : null;
   if ('building' in tool) return to.onMap ? { kind: 'place', building: tool.building, x: to.x, y: to.y } : null;
   return { kind: 'markArea', order: tool.id, area: { x0: from.x, y0: from.y, x1: to.x, y1: to.y } };
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-const DONE: Readonly<Record<OrderOutcome['order'], (tiles: number) => string>> = {
+const DONE: Readonly<Record<Exclude<OrderOutcome['order'], 'palisade'>, (tiles: number) => string>> = {
   chop: (tiles) => `${plural(tiles, 'tree', 'trees')} marked for felling.`,
   quarry: (tiles) => `${plural(tiles, 'rock tile', 'rock tiles')} marked for quarrying.`,
   stockpile: (tiles) => `${plural(tiles, 'tile joins', 'tiles join')} the stockpile zone.`,
@@ -268,7 +337,9 @@ const DONE: Readonly<Record<OrderOutcome['order'], (tiles: number) => string>> =
 
 /** What the status line says of an order's outcome. A refused place command is read on the orders as they were when it was refused. */
 export function outcomeWords(map: TileMap, orders: Orders, result: OrderOutcome, sent: OrderCommand | null): string {
+  if (result.ok && result.order === 'palisade') return `${capital(segments(result.tiles))} placed.${tookNone(result.refused, true)}`;
   if (result.ok) return DONE[result.order](result.tiles);
+  if (sent?.kind === 'palisade') return lineRefusedWords(map, orders, snapLine(sent.x0, sent.y0, sent.x1, sent.y1), result.refusal);
   if (sent?.kind === 'place') return refusedWords(map, orders, sent.building, sent.x, sent.y, result.refusal);
   return REFUSALS[result.refusal]({ noun: 'site', side: 0, blocker: null });
 }
@@ -403,7 +474,17 @@ export function mountOrders(
     const color = tool ? ORDER_COLORS[tool.id] : ORDER_COLORS.chop;
     const building = placing(tool);
     const site = building !== null && hovered?.onMap && !sameTile(placed, hovered) ? sitePreview(map, orders, building, hovered.x, hovered.y) : null;
-    if (tool && !('building' in tool) && (drag || hovered)) {
+    const drawn = tool?.id === 'palisade' && (drag || (hovered?.onMap && !sameTile(placed, hovered)));
+    if (drawn) {
+      const from = drag ? drag.from : hovered!;
+      const to = drag ? drag.to : hovered!;
+      const drawnLine = linePreview(map, orders, from.x, from.y, to.x, to.y, drag !== null);
+      tiles.push(...drawnLine.tiles);
+      kinds.push(...drawnLine.kinds);
+      line = drawnLine.line;
+      refused = drawnLine.refused;
+      marks.showArea(null, color);
+    } else if (tool && tool.id !== 'palisade' && !('building' in tool) && (drag || hovered)) {
       const corners = drag ? area(drag.from, drag.to) : area(hovered!, hovered!);
       const kind = tool.id === 'cancel' ? Preview.Remove : Preview.Mark;
       const count = areaEffect(map, orders, tool.id, corners, (tile) => {
@@ -422,6 +503,7 @@ export function mountOrders(
       marks.showArea(null, color);
     }
     marks.showGhost(site && site.footprint, !site?.refused);
+    marks.showPosts(drawn ? tiles : [], kinds);
     marks.showPreview(tiles, kinds, color);
     if (outcome && performance.now() < outcome.until && !drag) say(outcome.text, outcome.refused);
     else say(line, refused);
@@ -517,7 +599,7 @@ export function mountOrders(
     const changed = data.orders.claims.length > 0 || data.orders.sites.length > 0;
     if (data.outcome) {
       const result: OrderOutcome = data.outcome;
-      if (result.ok && sent?.kind === 'place') placed = hovered;
+      if (result.ok && (sent?.kind === 'place' || sent?.kind === 'palisade')) placed = hovered;
       const text = outcomeWords(map, orders, result, sent);
       outcome = { text, refused: !result.ok, until: performance.now() + OUTCOME_MS };
       window.clearTimeout(outcomeTimer);

@@ -1,6 +1,7 @@
-import { BUILDINGS, type Building, type BuildingName, footprintStart, kindOf, siteX0, siteY0 } from './buildings';
+import { BUILDINGS, Building, type BuildingName, footprintStart, kindOf, siteX0, siteY0 } from './buildings';
 import { campTile, underCamp } from './camp';
 import { Claim } from './claims';
+import { type Line, lineX, lineY, snapLine } from './line';
 import { TileKind, type TileMap, walkable } from './map';
 
 export { Claim };
@@ -58,6 +59,12 @@ export interface Orders {
   /** Scratch for the divide test, so placing a site allocates nothing. Not part of the orders' state. */
   readonly reached: Uint8Array;
   readonly queue: Int32Array;
+  /**
+   * Scratch for a palisade's line: 1 on each tile that takes a segment earlier in the line being checked, which the
+   * divide test counts as a site, and those tiles in line order. Not part of the orders' state.
+   */
+  readonly held: Uint8Array;
+  readonly lineTiles: Int32Array;
 }
 
 /** Inclusive tile rectangle; corners in any order; the sim normalizes and clips to the map. */
@@ -73,7 +80,9 @@ export type AreaOrder = 'chop' | 'quarry' | 'stockpile' | 'field' | 'cancel';
 export type OrderCommand =
   | { readonly kind: 'markArea'; readonly order: AreaOrder; readonly area: TileArea }
   // x, y is the anchor tile: the center of a house, the top left of a hut.
-  | { readonly kind: 'place'; readonly building: Building; readonly x: number; readonly y: number };
+  | { readonly kind: 'place'; readonly building: Building; readonly x: number; readonly y: number }
+  // A palisade segment on each tile of the line a drag draws from (x0, y0) toward (x1, y1) that takes one.
+  | { readonly kind: 'palisade'; readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number };
 
 export type Refusal =
   // Area orders that would change no tile.
@@ -95,10 +104,13 @@ export type Refusal =
   // The whole site.
   | 'uneven'
   | 'divides'
+  | 'walled'
   | 'full';
 
 export type OrderOutcome =
-  | { readonly ok: true; readonly order: AreaOrder | BuildingName; readonly tiles: number }
+  | { readonly ok: true; readonly order: AreaOrder | Exclude<BuildingName, 'palisade'>; readonly tiles: number }
+  // `tiles` segments placed, and `refused` tiles of the line that took none.
+  | { readonly ok: true; readonly order: 'palisade'; readonly tiles: number; readonly refused: number }
   | { readonly ok: false; readonly order: AreaOrder | BuildingName; readonly refusal: Refusal };
 
 /**
@@ -143,6 +155,8 @@ export function createOrders(map: TileMap, camp: number = campTile(map)): Orders
     changes: { listed: new Uint8Array(tiles), tiles: new Int32Array(tiles), tileCount: 0, slots: new Uint8Array(MAX_SITES) },
     reached: new Uint8Array(tiles),
     queue: new Int32Array(tiles),
+    held: new Uint8Array(tiles),
+    lineTiles: new Int32Array(map.size),
   };
 }
 
@@ -338,17 +352,17 @@ const BEFORE = 1;
 const AFTER = 2;
 
 /**
- * Marks with `bit` every tile that a walk from the camp reaches, where sites, buildings, and tiles that already
- * hold `bit` block the walk. Walks cut a corner only past two walkable tiles, so side steps reach exactly
+ * Marks with `bit` every tile that a walk from the camp reaches, where sites, buildings, the segments held earlier in
+ * a palisade's line, and tiles that already hold `bit` block the walk. Walks cut a corner only past two walkable tiles, so side steps reach exactly
  * what walks reach.
  */
 function markReach(map: TileMap, orders: Orders, bit: number): void {
   const { size } = map;
-  const { claims, reached, queue } = orders;
+  const { claims, reached, queue, held } = orders;
   let head = 0;
   let tail = 0;
   const enqueue = (tile: number) => {
-    if ((reached[tile]! & bit) !== 0 || !walkable(map, tile) || claims[tile] === Claim.Site) return;
+    if ((reached[tile]! & bit) !== 0 || !walkable(map, tile) || claims[tile] === Claim.Site || held[tile] === 1) return;
     reached[tile] = reached[tile]! | bit;
     queue[tail++] = tile;
   };
@@ -363,9 +377,47 @@ function markReach(map: TileMap, orders: Orders, bit: number): void {
   }
 }
 
+/** The eight tiles around a tile, in order round it, so that each shares a side with the next: the four sides at even places. */
+const RING_X = Int8Array.of(0, 1, 1, 1, 0, -1, -1, -1);
+const RING_Y = Int8Array.of(-1, -1, 0, 1, 1, 1, 0, -1);
+
+/**
+ * Whether closing one tile could cut land off, by the tiles around it alone. A walk through the tile goes in from one
+ * of its open sides and out by another, and it can go round instead when the two lie in one run of open tiles of the
+ * ring around it. So when every open side lies in one run, nothing is cut off, and only otherwise does `divides` need
+ * its two walks over the whole map.
+ */
+function mayDivide(map: TileMap, orders: Orders, x: number, y: number): boolean {
+  const { size } = map;
+  let open = 0;
+  for (let at = 0; at < 8; at++) {
+    const rx = x + RING_X[at]!;
+    const ry = y + RING_Y[at]!;
+    const tile = ry * size + rx;
+    if (rx < 0 || ry < 0 || rx >= size || ry >= size || !walkable(map, tile) || orders.claims[tile] === Claim.Site || orders.held[tile] === 1) continue;
+    open |= 1 << at;
+  }
+  if (open === 0xff) return false;
+  // Starting after a closed tile, no run of open tiles wraps past the start.
+  let start = 0;
+  while ((open & (1 << start)) !== 0) start++;
+  let run = 0;
+  let sideRun = 0;
+  for (let step = 1; step <= 8; step++) {
+    const at = (start + step) & 7;
+    if ((open & (1 << at)) === 0) continue;
+    if ((open & (1 << ((at + 7) & 7))) === 0) run++;
+    if ((at & 1) !== 0) continue;
+    if (sideRun === 0) sideRun = run;
+    else if (sideRun !== run) return true;
+  }
+  return false;
+}
+
 function divides(map: TileMap, orders: Orders, x0: number, y0: number, side: number): boolean {
   const { size } = map;
   const { reached } = orders;
+  if (side === 1 && !mayDivide(map, orders, x0, y0)) return false;
   reached.fill(0);
   markReach(map, orders, BEFORE);
   // Holding only AFTER, the footprint blocks the second walk and drops out of the check below.
@@ -374,10 +426,42 @@ function divides(map: TileMap, orders: Orders, x0: number, y0: number, side: num
   return reached.includes(BEFORE);
 }
 
+/** Whether a tile holds an unfinished palisade segment, or one that fits earlier in the line being checked. */
+function segmentSite(orders: Orders, tile: number): boolean {
+  if (orders.held[tile] === 1) return true;
+  const slot = orders.siteOf[tile]!;
+  return slot >= 0 && orders.sites.kind[slot] === Building.Palisade && orders.sites.state[slot] === SiteState.Site;
+}
+
+/**
+ * Whether a footprint would take the last free side of a palisade segment that is not finished beside it, so
+ * that no builder could stand beside it, or is itself a segment with no free side. A free side is walkable, holds no site, and lies outside the footprint.
+ */
+function walls(map: TileMap, orders: Orders, x0: number, y0: number, side: number): boolean {
+  const { size } = map;
+  const inside = (x: number, y: number) => x >= x0 && x < x0 + side && y >= y0 && y < y0 + side;
+  const free = (x: number, y: number) => {
+    const tile = y * size + x;
+    return x >= 0 && y >= 0 && x < size && y < size && !inside(x, y) && walkable(map, tile) && orders.claims[tile] !== Claim.Site && orders.held[tile] !== 1;
+  };
+  if (side === 1 && !free(x0 + 1, y0) && !free(x0 - 1, y0) && !free(x0, y0 + 1) && !free(x0, y0 - 1)) return true;
+  for (let dy = -1; dy <= side; dy++) {
+    for (let dx = -1; dx <= side; dx++) {
+      if ((dx === -1 || dx === side) === (dy === -1 || dy === side)) continue;
+      const x = x0 + dx;
+      const y = y0 + dy;
+      if (x < 0 || y < 0 || x >= size || y >= size || !segmentSite(orders, y * size + x)) continue;
+      if (!free(x + 1, y) && !free(x - 1, y) && !free(x, y + 1) && !free(x, y - 1)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Why a building of kind `building` anchored on (x, y) is refused, or null if it fits. Checks in order:
  * off-map (any tile of the footprint outside), each tile's problem, uneven (> MAX_SITE_RISE), full (no
- * free slot), divides.
+ * free slot), divides, walled (it takes the last free side of a palisade segment that is not finished, or is a
+ * segment with none of its own).
  */
 export function siteRefusal(map: TileMap, orders: Orders, building: Building, x: number, y: number): Refusal | null {
   const { size, heights } = map;
@@ -399,7 +483,60 @@ export function siteRefusal(map: TileMap, orders: Orders, building: Building, x:
   if (highest - lowest > MAX_SITE_RISE) return 'uneven';
   if (freeSlot(orders) < 0) return 'full';
   if (divides(map, orders, x0, y0, side)) return 'divides';
+  if (walls(map, orders, x0, y0, side)) return 'walled';
   return null;
+}
+
+function freeSlots(orders: Orders): number {
+  let free = 0;
+  for (let slot = 0; slot < MAX_SITES; slot++) if (orders.sites.state[slot] === SiteState.Free) free++;
+  return free;
+}
+
+/**
+ * Calls visit for each tile of a palisade's line on the map, in line order from its first tile, with null where a
+ * segment fits and the reason where none does, and returns how many fit, whose tiles it leaves in line order in
+ * `lineTiles`. Each tile is checked as `siteRefusal` checks a segment, against the orders and the segments that fit
+ * earlier in the line, so that the last tile that would close the way to the camp is refused. applyOrder uses it,
+ * and the interface uses it for the drag preview, so the two agree.
+ */
+export function lineEffect(map: TileMap, orders: Orders, line: Line, visit?: (tile: number, refusal: Refusal | null) => void): number {
+  const { size } = map;
+  const { held, lineTiles } = orders;
+  const free = freeSlots(orders);
+  let count = 0;
+  for (let index = 0; index < line.tiles; index++) {
+    const x = lineX(line, index);
+    const y = lineY(line, index);
+    if (x < 0 || y < 0 || x >= size || y >= size) continue;
+    const tile = y * size + x;
+    let refusal = siteRefusal(map, orders, Building.Palisade, x, y);
+    if ((refusal === null || refusal === 'divides' || refusal === 'walled') && count >= free) refusal = 'full';
+    visit?.(tile, refusal);
+    if (refusal !== null) continue;
+    held[tile] = 1;
+    lineTiles[count++] = tile;
+  }
+  for (let index = 0; index < count; index++) held[lineTiles[index]!] = 0;
+  return count;
+}
+
+function placeSite(orders: Orders, building: Building, x: number, y: number): void {
+  const { side } = BUILDINGS[building];
+  setSite(orders, freeSlot(orders), building, x, y, SiteState.Site);
+  const x0 = footprintStart(x, side);
+  const y0 = footprintStart(y, side);
+  for (let ty = y0; ty < y0 + side; ty++) {
+    for (let tx = x0; tx < x0 + side; tx++) setClaim(orders, ty * orders.size + tx, Claim.Site);
+  }
+}
+
+/** Frees the slot of a finished palisade segment and its tile's claim. The tile itself is the simulation's to open. */
+export function removeSegment(orders: Orders, slot: number): void {
+  const { sites, size } = orders;
+  const tile = sites.y[slot]! * size + sites.x[slot]!;
+  setSite(orders, slot, Building.Palisade, sites.x[slot]!, sites.y[slot]!, SiteState.Free);
+  setClaim(orders, tile, Claim.None);
 }
 
 export function applyOrder(map: TileMap, orders: Orders, command: OrderCommand): OrderOutcome {
@@ -408,14 +545,24 @@ export function applyOrder(map: TileMap, orders: Orders, command: OrderCommand):
     const { name, side } = BUILDINGS[building];
     const refusal = siteRefusal(map, orders, building, x, y);
     if (refusal) return { ok: false, order: name, refusal };
-    const slot = freeSlot(orders);
-    setSite(orders, slot, building, x, y, SiteState.Site);
-    const x0 = footprintStart(x, side);
-    const y0 = footprintStart(y, side);
-    for (let ty = y0; ty < y0 + side; ty++) {
-      for (let tx = x0; tx < x0 + side; tx++) setClaim(orders, ty * map.size + tx, Claim.Site);
+    placeSite(orders, building, x, y);
+    return { ok: true, order: name as Exclude<BuildingName, 'palisade'>, tiles: side * side };
+  }
+  if (command.kind === 'palisade') {
+    const line = snapLine(command.x0, command.y0, command.x1, command.y1);
+    let first: Refusal = 'off-map';
+    let refused = 0;
+    const tiles = lineEffect(map, orders, line, (_tile, refusal) => {
+      if (refusal === null) return;
+      if (refused === 0) first = refusal;
+      refused++;
+    });
+    if (tiles === 0) return { ok: false, order: 'palisade', refusal: first };
+    for (let index = 0; index < tiles; index++) {
+      const tile = orders.lineTiles[index]!;
+      placeSite(orders, Building.Palisade, tile % map.size, Math.floor(tile / map.size));
     }
-    return { ok: true, order: name, tiles: side * side };
+    return { ok: true, order: 'palisade', tiles, refused };
   }
 
   const { order, area } = command;

@@ -4,7 +4,7 @@ import type { Sites } from './orders';
 import type { Sim } from './sim';
 import type { Recipe } from './workshops';
 
-export const Building = { House: 0, Hut: 1, Barn: 2, Lodge: 3, Woodshed: 4, Tailor: 5, Farm: 6, Spearmaker: 7 } as const;
+export const Building = { House: 0, Hut: 1, Barn: 2, Lodge: 3, Woodshed: 4, Tailor: 5, Farm: 6, Spearmaker: 7, Palisade: 8 } as const;
 export type Building = (typeof Building)[keyof typeof Building];
 
 /** The work a villager does in a place at a workplace. A villager with no place has none. */
@@ -15,7 +15,7 @@ export const ANYONE = -1;
 /** The job of a kind of task anyone takes, a child too, as eating. */
 export const EVERYONE = -2;
 
-export type BuildingName = 'house' | 'hut' | 'barn' | 'lodge' | 'woodshed' | 'tailor' | 'farm' | 'spearmaker';
+export type BuildingName = 'house' | 'hut' | 'barn' | 'lodge' | 'woodshed' | 'tailor' | 'farm' | 'spearmaker' | 'palisade';
 
 export interface BuildingKind {
   /** What a place order and its outcome call it. */
@@ -77,6 +77,8 @@ export const BUILDINGS: Readonly<Record<Building, BuildingKind>> = {
     reach: 30,
     recipe: { input: Good.Log, inputs: 1, output: Good.Spear, outputs: 1, workTicks: 15 * TICKS_PER_SECOND },
   },
+  /** One segment of a palisade, a tile of the line the player draws. Finished, it stops settlers and monsters. */
+  [Building.Palisade]: { name: 'palisade', side: 1, needs: { [Good.Log]: 2 }, workTicks: 100, places: 0, job: Job.None, reach: 0, recipe: null },
 };
 
 /** The longest side of any kind, so `MAX_SIDE * MAX_SIDE` tiles hold any footprint. */

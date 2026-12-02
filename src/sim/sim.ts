@@ -1,6 +1,6 @@
 import { WORK_AGE, bornAt, lifeSpan, startingAge } from './aging';
 import { type Animals, createAnimals, moveAnimals } from './animals';
-import { type SiteTasks, createSiteTasks, resetSite } from './building';
+import { type SiteTasks, createSiteTasks, resetSite, takeDownSegment } from './building';
 import { TICKS_PER_SECOND, startsYear } from './calendar';
 import { campTile } from './camp';
 import { strike } from './combat';
@@ -42,6 +42,8 @@ export type Command =
   | { readonly kind: 'setSwitch'; readonly slot: number; readonly switch: SiteSwitch; readonly on: boolean }
   // The bell: it calls the levy, or dismisses it while it stands.
   | { readonly kind: 'ringBell' }
+  // Takes down the finished palisade segment in `slot`.
+  | { readonly kind: 'removeSegment'; readonly slot: number }
   | OrderCommand;
 
 /** A settler of a stated age in whole years on day 1, with a stated life span or, without one, the seed's. */
@@ -435,6 +437,14 @@ export function applyCommand(sim: Sim, command: Command): OrderOutcome | undefin
       if (outcome.ok) resetSite(sim, sim.orders.siteOf[command.y * sim.map.size + command.x]!);
       return outcome;
     }
+    case 'palisade': {
+      const outcome = applyOrder(sim.map, sim.orders, command);
+      if (outcome.ok) for (let index = 0; index < outcome.tiles; index++) resetSite(sim, sim.orders.siteOf[sim.orders.lineTiles[index]!]!);
+      return outcome;
+    }
+    case 'removeSegment':
+      takeDownSegment(sim, command.slot);
+      return;
     case 'setPlaces':
       setPlaces(sim, command.slot, command.places);
       stopFallenTasks(sim);

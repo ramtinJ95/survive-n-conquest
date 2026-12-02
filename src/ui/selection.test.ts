@@ -986,6 +986,37 @@ describe("a spearmaker's hut's panel and a spearmaker's panel", () => {
   });
 });
 
+describe('the panel of a palisade segment', () => {
+  it('reads the site with its 2 logs, and the finished segment with its removal, which frees it and ends the selection', () => {
+    const sim = createSim(mapFrom(Array.from({ length: 38 }, () => '.'.repeat(38)), SEED), { villagers: 0, monsters: 0 });
+    expect(applyCommand(sim, { kind: 'palisade', x0: 24, y0: 12, x1: 24, y1: 12 })).toMatchObject({ ok: true, tiles: 1 });
+    const anchor = at(sim.map, 24, 12);
+    const slot = sim.orders.siteOf[anchor]!;
+    const selection = { kind: 'building', slot, anchor } as const;
+    expect(readPanel(selection, factsOf(sim))).toEqual({
+      kind: 'palisadeSite',
+      title: 'Palisade site',
+      rows: [
+        { label: 'Logs', value: '0/2' },
+        { label: 'Work', value: 'Waiting for materials' },
+        { label: 'Builders', value: '0' },
+      ],
+    });
+    finishBuilding(sim, slot);
+    const built = readPanel(selection, factsOf(sim));
+    expect(built).toMatchObject({
+      kind: 'palisade',
+      title: 'Palisade',
+      note: 'A segment of the palisade. Removed, its logs are lost.',
+      rows: [{ label: 'Segment', value: 'Built', buttons: [{ text: 'Remove', name: 'Remove the segment', disabled: false }] }],
+    });
+    const command = built.rows[0]!.buttons![0]!.press();
+    expect(command).toEqual({ kind: 'removeSegment', slot });
+    applyCommand(sim, command);
+    expect(keepSelection(selection, sim.orders)).toBeNull();
+  });
+});
+
 /**
  * A tailor and a settler without a job at the camp of an open map of 38 by 38
  * tiles, with a tailor's hut at (24, 12) whose one place takes the settler

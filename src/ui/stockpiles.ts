@@ -1,4 +1,4 @@
-import { Job, jobAt, kindOf } from '../sim/buildings';
+import { Building, Job, jobAt, kindOf } from '../sim/buildings';
 import { Good, type Unit, stockpiled } from '../sim/goods';
 import type { TileMap } from '../sim/map';
 import { Claim, type Orders, SiteState } from '../sim/orders';
@@ -31,6 +31,17 @@ const JOBS_SHOWN: readonly { readonly label: string }[] = [{ label: 'Settlers wi
 
 /** The row that counts the levied men, shown only while the levy stands. */
 export const LEVY_SHOWN = { label: 'Levied men' } as const;
+
+/** The row that counts the finished palisade segments, shown only while one stands. */
+export const PALISADE_SHOWN = { label: 'Palisade segments' } as const;
+
+/** The finished palisade segments. */
+export function segmentCount(orders: Orders): number {
+  const { sites } = orders;
+  let count = 0;
+  for (let slot = 0; slot < sites.used; slot++) if (sites.kind[slot] === Building.Palisade && sites.state[slot] === SiteState.Built) count++;
+  return count;
+}
 
 /** The units of a good in the stores of each kind, from the units in each store by store id. */
 export function storeTotals(orders: Orders, held: Uint16Array): Record<StoreKind, number> {
@@ -87,7 +98,8 @@ export function stockpileTotals(map: TileMap, claims: Uint8Array): Record<Good, 
  * the food in barns and at the camp as one total, the food in homes as another,
  * the firewood in woodsheds and at the camp as one total, the firewood in
  * homes as another, the spears in the spearmaker's huts, the settlers with and
- * without a job, the children, and the levied men while the levy stands.
+ * without a job, the children, the finished palisade segments while one
+ * stands, and the levied men while the levy stands.
  */
 export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders) {
   const panel = document.createElement('section');
@@ -110,6 +122,8 @@ export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders)
   const firewoodValues = FIREWOOD_SHOWN.map(row);
   const madeValues = MADE_SHOWN.map(row);
   const [withJob, withoutJob, children] = JOBS_SHOWN.map(row);
+  const segments = row(PALISADE_SHOWN);
+  const segmentsName = segments.previousElementSibling as HTMLElement;
   const levied = row(LEVY_SHOWN);
   const leviedName = levied.previousElementSibling as HTMLElement;
   panel.append(title, list);
@@ -122,6 +136,12 @@ export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders)
     const totals = stockpileTotals(map, orders.claims);
     SHOWN.forEach(({ good }, index) => setText(values[index]!, String(totals[good])));
   };
+  const showSegments = () => {
+    const count = segmentCount(orders);
+    segmentsName.hidden = segments.hidden = count === 0;
+    setText(segments, String(count));
+  };
+  showSegments();
   show();
   const showStores = ({ storeFood, storeFirewood, workshopHeld }: SimFrame) => {
     const totals = storeTotals(orders, storeFood);
@@ -144,6 +164,7 @@ export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders)
     /** Takes in a frame from the worker, after the world has applied its tile and order changes. */
     heard(data: SimFrame) {
       if (data.tiles.length > 0 || data.orders.claims.length > 0) show();
+      if (data.orders.sites.length > 0) showSegments();
       showStores(data);
       showJobs(data);
     },

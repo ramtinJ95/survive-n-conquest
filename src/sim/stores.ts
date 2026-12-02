@@ -109,6 +109,7 @@ const BUILDING_STORES: Readonly<Record<Building, StoreRow>> = {
   [Building.Tailor]: { kind: StoreKind.Workshop, limits: { [Good.Clothing]: TAILOR_CLOTHING_LIMIT }, fire: 0 },
   [Building.Farm]: NO_STORE,
   [Building.Spearmaker]: { kind: StoreKind.Workshop, limits: { [Good.Spear]: SPEARMAKER_SPEAR_LIMIT }, fire: 0 },
+  [Building.Palisade]: NO_STORE,
 };
 
 /** The one place that says what each store is. Anything that is no store holds nothing. */
