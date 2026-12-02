@@ -3,8 +3,8 @@ import { closeFlowTiles } from './flowField';
 import { GOOD_KINDS, Good, STACK_LIMIT, type Unit } from './goods';
 import { openHouse } from './households';
 import { openWorkplace } from './jobs';
-import { TileKind, type TileMap } from './map';
-import { MAX_SITES, type Orders, SiteState, finishSite, setSiteWork } from './orders';
+import { TileKind, type TileMap, sideOf } from './map';
+import { Claim, MAX_SITES, type Orders, SiteState, finishSite, setSiteWork } from './orders';
 import { planPath } from './paths';
 import type { Sim } from './sim';
 import type { TaskKind } from './tasks';
@@ -13,8 +13,12 @@ import { noteTileChange } from './tileChanges';
 import { type TileSet, createTileSet, nearestOpen, setOpen } from './tileSet';
 import { resetWorkplaceYears } from './workplaceYears';
 
-/** Villagers that build one site at a time, one on each corner tile. */
+/** Villagers that build one site at a time, one on each corner tile. A site of one tile takes one, who stands beside it. */
 export const MAX_BUILDERS = 4;
+
+function mostBuilders(orders: Orders, slot: number): number {
+  return kindOf(orders.sites, slot).side === 1 ? 1 : MAX_BUILDERS;
+}
 
 /**
  * What villagers have taken on at each site, by slot. What has arrived at a
@@ -25,7 +29,10 @@ export interface SiteTasks {
   readonly inbound: Uint8Array;
   /** Villagers that hold building work at each site. */
   readonly builders: Uint8Array;
-  /** Bit `1 << corner` is set where a builder holds that corner tile of the footprint. Corner 0 is its top left, 1 its top right, 2 its bottom left, and 3 its bottom right. */
+  /**
+   * Bit `1 << corner` is set where a builder holds that corner tile of the footprint. Corner 0 is its top left, 1 its
+   * top right, 2 its bottom left, and 3 its bottom right. A site of one tile has only corner 0, its builder's.
+   */
   readonly corners: Uint8Array;
   /** 1 where a site's building work is set aside as out of reach, until dawn or until land gains walks. */
   readonly setAside: Uint8Array;
@@ -99,7 +106,7 @@ function refreshSite(sim: Sim, slot: number): void {
   const open =
     orders.sites.state[slot] === SiteState.Site &&
     sim.flow.next[anchor] !== -1 &&
-    siteTasks.builders[slot]! < MAX_BUILDERS &&
+    siteTasks.builders[slot]! < mostBuilders(orders, slot) &&
     siteTasks.setAside[slot] === 0 &&
     allArrived(sim, slot);
   setOpen(siteTasks.building, orders.size, anchor, open);
@@ -171,17 +178,46 @@ function cornerTile(orders: Orders, slot: number, corner: number): number {
   return (siteY0(sites, slot) + (corner & 2 ? last : 0)) * size + siteX0(sites, slot) + (corner & 1 ? last : 0);
 }
 
-/** The corner a builder on `tile`, one of the site's corner tiles, holds. */
+/** The corner a builder on `tile`, one of the site's corner tiles or the tile beside a site of one tile, holds. */
 function cornerAt(orders: Orders, slot: number, tile: number): number {
   const { sites, size } = orders;
+  if (kindOf(sites, slot).side === 1) return 0;
   const x = tile % size;
   return (x > siteX0(sites, slot) ? 1 : 0) | ((tile - x) / size > siteY0(sites, slot) ? 2 : 0);
 }
 
-/** The free corner tile of a site nearest a point in a straight line. Equally near corners go to the lowest tile. */
+/**
+ * The tile beside a site of one tile, sharing a side with it, that has a walk to the camp, holds no site, and lies
+ * nearest a point in a straight line, or -1. Equally near tiles go to the lowest.
+ */
+function besideTile(sim: Sim, slot: number, px: number, py: number): number {
+  const { orders, flow } = sim;
+  const { size } = orders;
+  const anchor = siteAnchor(orders, slot);
+  const x = anchor % size;
+  const y = (anchor - x) / size;
+  let best = -1;
+  let bestDistance = Infinity;
+  for (let side = 0; side < 4; side++) {
+    const tile = sideOf(size, x, y, side);
+    if (tile < 0 || flow.next[tile] === -1 || orders.claims[tile] === Claim.Site) continue;
+    const distance = ((tile % size) + 0.5 - px) ** 2 + ((tile - (tile % size)) / size + 0.5 - py) ** 2;
+    if (distance < bestDistance || (distance === bestDistance && tile < best)) {
+      best = tile;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/**
+ * The free corner tile of a site nearest a point in a straight line, or for a site of one tile the tile beside it
+ * where its builder stands, or -1. Equally near corners go to the lowest tile.
+ */
 function nearestFreeCorner(sim: Sim, slot: number, px: number, py: number): number {
   const { orders } = sim;
   const { size } = orders;
+  if (kindOf(orders.sites, slot).side === 1) return (sim.siteTasks.corners[slot]! & 1) === 0 ? besideTile(sim, slot, px, py) : -1;
   let best = -1;
   let bestDistance = Infinity;
   for (let corner = 0; corner < 4; corner++) {
@@ -212,7 +248,7 @@ function reopen(sim: Sim): void {
   }
 }
 
-/** Takes the open building work nearest the villager and the free corner tile of that site nearest it. Hands must be empty. */
+/** Takes the open building work nearest the villager and the free corner tile of that site nearest it, or the tile beside a site of one tile. Hands must be empty. */
 function take(sim: Sim, id: number): boolean {
   const { villagers, orders, siteTasks } = sim;
   if (villagers.carried[id] !== Good.None) return false;
@@ -223,7 +259,7 @@ function take(sim: Sim, id: number): boolean {
     if (anchor < 0) return false;
     const slot = orders.siteOf[anchor]!;
     const corner = nearestFreeCorner(sim, slot, px, py);
-    if (!planPath(sim, id, corner)) {
+    if (corner < 0 || !planPath(sim, id, corner)) {
       setAside(sim, slot);
       continue;
     }
