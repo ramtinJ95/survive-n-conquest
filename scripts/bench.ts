@@ -119,15 +119,19 @@ const SPEARMAKERS = process.argv.includes('--no-spears') ? 0 : 1;
 const SPEARMAKER_FROM = 4;
 const FIELD = { width: 6, depth: 4, south: 3 };
 /**
- * A square palisade ring this many tiles from the camp, ordered as four lines
- * of the palisade tool after every building, so each building keeps its slot,
- * and before the stockpile. The houses on the grid around the camp stand on
- * its corners, and each tile that refuses a segment, as a house or a tree
- * does, or one that would cut land off from the camp, is a gap. The settlers
- * supply and build it as any site. `--no-palisade` orders none, for the
- * settlement measured before it.
+ * A square palisade ring this many tiles from the camp, ordered as lines of
+ * the palisade tool after every building, so each building keeps its slot, and
+ * before the stockpile. Its tiles keep no tree, so the north, east and south
+ * sides run whole between the buildings and the water on them, and the west
+ * side runs in lines of `WEST_GAP_EVERY` - 1 segments with a gap after each. A
+ * stray that meets the north, east or south side has a long way round to a gap
+ * and breaks a segment, while the settlers keep several ways out. Each tile that refuses a
+ * segment, as a building or water does, or one that would cut land off from
+ * the camp, is a gap too. The settlers supply and build it as any site.
+ * `--no-palisade` orders none, for the settlement measured before it.
  */
 const PALISADE_RING = process.argv.includes('--no-palisade') ? 0 : 8;
+const WEST_GAP_EVERY = 4;
 /** The measured tick of the spring, winter, and harvest runs at which the player takes down the first finished segment of the ring, timed with its step. */
 const REMOVE_SEGMENT_AT = 5_000;
 /**
@@ -460,6 +464,14 @@ function setUp(
       for (let tile = ty * size + x0; tile <= ty * size + x1; tile++) if (map.kinds[tile] === TileKind.Forest) map.kinds[tile] = TileKind.Grass;
     }
   }
+  if (PALISADE_RING > 0) {
+    const cx = camp % size;
+    const cy = Math.floor(camp / size);
+    const r = PALISADE_RING;
+    map.trees.fill(0, (cy - r) * size + cx - r, (cy - r) * size + cx + r + 1);
+    map.trees.fill(0, (cy + r) * size + cx - r, (cy + r) * size + cx + r + 1);
+    for (let y = cy - r; y <= cy + r; y++) map.trees[y * size + cx - r] = map.trees[y * size + cx + r] = 0;
+  }
   const sim = createSim(map, population);
   const sites = centers.filter(([x, y]) => applyCommand(sim, { kind: 'place', building: Building.House, x, y })!.ok).length;
   const huts = anchors.filter(([x, y]) => applyCommand(sim, { kind: 'place', building: Building.Hut, x, y })!.ok).length;
@@ -492,9 +504,10 @@ function setUp(
       [cx - r, cy - r, cx + r, cy - r],
       [cx + r, cy - r + 1, cx + r, cy + r],
       [cx + r - 1, cy + r, cx - r, cy + r],
-      [cx - r, cy + r - 1, cx - r, cy - r + 1],
     ] as const;
-    for (const [x0, y0, x1, y1] of sides) {
+    const lines: (readonly [number, number, number, number])[] = [...sides];
+    for (let y = cy + r - 1; y >= cy - r + 1; y -= WEST_GAP_EVERY) lines.push([cx - r, y, cx - r, Math.max(y - WEST_GAP_EVERY + 2, cy - r + 1)]);
+    for (const [x0, y0, x1, y1] of lines) {
       const outcome = applyCommand(sim, { kind: 'palisade', x0, y0, x1, y1 })!;
       const tiles = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) + 1;
       const placed = outcome.ok ? outcome.tiles : 0;
@@ -985,7 +998,7 @@ const clock = (tick: number) => {
 
 /**
  * The night run: the tick time from the dusk the shamblers come out at to `NIGHT.afterDawn` ticks after the dawn they
- * turn back at, the largest tick at each and at the worst tick of the fighting, and what the shamblers did.
+ * turn back at, the largest tick at each, at the worst tick of the fighting, while segments break, and at a segment's fall, and what the shamblers did.
  */
 function measureNight(): boolean {
   const { size } = NIGHT;
@@ -1024,6 +1037,10 @@ function measureNight(): boolean {
   let bell = -1;
   let bellCallMs = 0;
   const levyAt = { bell: { men: 0, armed: 0 }, dawn: { men: 0, armed: 0 } };
+  const broke = new Uint8Array(MAX_MONSTERS);
+  const breaking = { ticks: 0, worst: 0 };
+  const falls = { ticks: 0, worst: 0, first: -1 };
+  const fallenBefore = tally.segmentsFallen;
   const hutSpears = spearsHeld(sim);
   const heapBefore = fullGC();
   for (let tick = 0; tick < measured; tick++) {
@@ -1047,14 +1064,20 @@ function measureNight(): boolean {
     }
     const killed = tally.killed;
     const shamblersKilled = tally.shamblersKilled;
+    const fallen = tally.segmentsFallen;
     const start = performance.now();
     step(sim);
     samples[tick] = performance.now() - (ringing ? callStart : start);
     const ran = sim.tick - 1;
     let living = 0;
     let shamblerBlows = 0;
+    let anyBreaking = false;
     for (let row = 0; row < monsters.used; row++) {
       if (monsters.state[row] !== MonsterState.Gone) living++;
+      if (monsters.state[row] === MonsterState.Breaking) {
+        anyBreaking = true;
+        broke[row] = 1;
+      }
       const target = monsters.target[row]!;
       if (target < 0) continue;
       attacked[target] = 1;
@@ -1077,6 +1100,15 @@ function measureNight(): boolean {
       worstShamblersKilled = tally.shamblersKilled - shamblersKilled;
       worstFighting = fighting;
     }
+    if (anyBreaking) {
+      breaking.ticks++;
+      breaking.worst = Math.max(breaking.worst, samples[tick]!);
+    }
+    if (tally.segmentsFallen > fallen) {
+      falls.ticks++;
+      falls.worst = Math.max(falls.worst, samples[tick]!);
+      if (falls.first < 0) falls.first = ran;
+    }
     mostLiving = Math.max(mostLiving, living);
     if (dawn >= 0 && fellAt < 0 && living === 0) fellAt = sim.tick - 1;
   }
@@ -1091,6 +1123,13 @@ function measureNight(): boolean {
   console.log(`  median ${ms(quantile(sorted, 0.5))}, p99 ${ms(p99)}, max ${ms(sorted[sorted.length - 1]!)}`);
   console.log(
     `  palisade segments: ${segments} placed in a square ring ${PALISADE_RING} tiles from the camp, with ${gaps} of its tiles left as gaps, ${segmentsAtDusk} standing at the dusk and ${built(sim, Building.Palisade)} at the end`,
+  );
+  const fellCount = tally.segmentsFallen - fallenBefore;
+  console.log(
+    `  segments broken: ${count(broke)} shamblers broke a segment at some tick, in ${breaking.ticks} ticks with a shambler breaking, the largest of them ${breaking.ticks === 0 ? 'none' : ms(breaking.worst)}; ` +
+      (fellCount === 0
+        ? 'no segment fell'
+        : `${fellCount} segments fell, in ${falls.ticks} ticks, the first at tick ${falls.first}, ${falls.first - dusk} ticks after the dusk, the largest tick at a fall ${ms(falls.worst)}`),
   );
   console.log(`  the dusk the shamblers come out at, tick ${dusk}: its own tick ${ms(at(dusk))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(0))}`);
   console.log(
