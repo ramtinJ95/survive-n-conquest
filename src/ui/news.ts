@@ -11,7 +11,7 @@ import { BUILDING_WORDS, JOB_WORDS } from './buildings';
 import { formatTime } from './clock';
 import './news.css';
 
-type Seen = Pick<SimFrame, 'tick' | 'levyStands' | 'levyMen' | 'leaves' | 'alarmAt' | 'alarmSide' | 'ripeThisYear' | 'frostAt' | 'fieldTiles' | 'frostLostThisYear' | 'children' | 'states' | 'causes' | 'missedMeals' | 'coldNights' | 'names' | 'sexes' | 'mothers' | 'fathers' | 'households' | 'couples' | 'workplaces' | 'workshopStops' | 'workshopWorked'>;
+type Seen = Pick<SimFrame, 'tick' | 'levyStands' | 'levyMen' | 'leaves' | 'alarmAt' | 'alarmSide' | 'ripeThisYear' | 'frostAt' | 'fieldTiles' | 'frostLostThisYear' | 'segmentsFallen' | 'children' | 'states' | 'causes' | 'missedMeals' | 'coldNights' | 'names' | 'sexes' | 'mothers' | 'fathers' | 'households' | 'couples' | 'workplaces' | 'workshopStops' | 'workshopWorked'>;
 
 /** Something that can befall a settler between two frames, and the words that say it of the settlers it befell. */
 interface NewsEvent {
@@ -123,8 +123,12 @@ interface SettlementEvent {
   /** True for news of a player's command, which lands on the frame's own tick, not on the step before it, and makes a line of its own each time. */
   readonly commanded?: boolean;
   readonly befell: (before: Seen, after: Seen) => boolean;
-  /** The number the line states, read from the frame in which it befell, 0 for a line that states none, or the `Side` the alarm names. */
-  readonly count: (frame: Seen) => number;
+  /**
+   * The number the line states, read from the frame of its latest event and
+   * from `first`, the frame before its first event: 0 for a line that states
+   * none, or the `Side` the alarm names.
+   */
+  readonly count: (frame: Seen, first: Seen) => number;
   readonly words: (count: number) => string;
 }
 
@@ -171,6 +175,12 @@ const SETTLEMENT_EVENTS: readonly SettlementEvent[] = [
     count: (frame) => frame.frostLostThisYear,
     words: (count) => `The frost killed the crop on ${count.toLocaleString('en-US')} ${count === 1 ? 'tile' : 'tiles'}`,
   },
+  {
+    kind: 'segment fell',
+    befell: (before, after) => after.segmentsFallen > before.segmentsFallen,
+    count: (frame, first) => frame.segmentsFallen - first.segmentsFallen,
+    words: (count) => (count === 1 ? 'A palisade segment fell' : `${count.toLocaleString('en-US')} palisade segments fell`),
+  },
 ];
 
 /** A line shows for this long, in milliseconds of wall time, so it can be read at 8×. */
@@ -196,6 +206,8 @@ export interface NewsLine {
   changedAt: number;
   /** Whether the line has shown yet. A line waits while `MOST_LINES` older ones show. */
   shown: boolean;
+  /** For a line about the settlement, the frame before its first event. */
+  readonly first?: Seen;
 }
 
 /** "Merek", "Merek and Elsi", up to eight names, or "Merek, Elsi, ... Dorran and 1,493 others". */
@@ -250,9 +262,9 @@ export function lineWords(kind: string, tick: number, names: readonly string[], 
   return `Day ${day}, ${formatTime(minuteOfDay)}. ${words}.`;
 }
 
-function lineText(frame: Seen, line: Pick<NewsLine, 'kind' | 'tick' | 'ids'>): string {
+function lineText(frame: Seen, line: Pick<NewsLine, 'kind' | 'tick' | 'ids' | 'first'>): string {
   const settlement = SETTLEMENT_EVENTS.find((event) => event.kind === line.kind);
-  if (settlement) return lineWords(line.kind, line.tick, [], [], settlement.count(frame));
+  if (settlement) return lineWords(line.kind, line.tick, [], [], settlement.count(frame, line.first!));
   const name = (id: number) => nameOf(frame.sexes[id] as Sex, frame.names[id]!);
   const parents = line.kind === BORN ? line.ids.map((id) => `${name(frame.fathers[id]!)} and ${name(frame.mothers[id]!)}`) : [];
   const couple = (woman: number) => `${name(frame.couples[frame.households[woman]! * 2]!)} and ${name(woman)}`;
@@ -262,7 +274,7 @@ function lineText(frame: Seen, line: Pick<NewsLine, 'kind' | 'tick' | 'ids'>): s
 /**
  * The settlement's news: who was born and to whom, who formed a household or a couple, who went hungry, who starved, who ate again, who had
  * a cold night, who froze, who died of old age, who was killed by a shambler, who started to work, who took a place at a
- * workplace, who left one, that a shambler comes and from which side, that the first crop of the year is ripe, on the day of the frost, on a map with a field, that it comes tonight, how many tiles it killed, and, at dusk, the worker at a workshop that did none of its work that day for lack of its input and why, found by comparing each
+ * workplace, who left one, that a shambler comes and from which side, that the first crop of the year is ripe, on the day of the frost, on a map with a field, that it comes tonight, how many tiles it killed, how many palisade segments fell, and, at dusk, the worker at a workshop that did none of its work that day for lack of its input and why, found by comparing each
  * frame with the one before, with the kinds of the buildings in `orders`.
  * The events of a kind close together in time make one line.
  */
@@ -278,19 +290,19 @@ export function createNews(orders: Orders) {
       if (!before) return false;
       const tick = Math.max(frame.tick - 1, 0);
       let changed = false;
-      const add = (kind: string, ids: readonly number[], at = tick, alone = false) => {
+      const add = (kind: string, ids: readonly number[], at = tick, alone = false, first?: Seen) => {
         const joined = alone ? undefined : lines.findLast((line) => line.kind === kind && at - line.tick < JOIN_TICKS);
         const urgent = !joined && kind === ALARM && lines.length >= MOST_LINES;
         if (urgent) {
           const showing = lines.filter((line) => line.shown);
           if (showing.length >= MOST_LINES) lines.splice(lines.indexOf(showing[0]!), 1);
-          const line = { kind, tick: at, ids: [], text: '', changedAt: now, shown: true };
+          const line = { kind, tick: at, ids: [], text: '', changedAt: now, shown: true, first };
           line.text = lineText(frame, line);
           lines.splice(showing.length >= MOST_LINES ? MOST_LINES - 1 : showing.length, 0, line);
           changed = true;
           return;
         }
-        const line = joined ?? { kind, tick: at, ids: [], text: '', changedAt: now, shown: lines.length < MOST_LINES };
+        const line = joined ?? { kind, tick: at, ids: [], text: '', changedAt: now, shown: lines.length < MOST_LINES, first };
         line.ids.push(...ids);
         line.ids.sort((a, b) => a - b);
         line.text = lineText(frame, line);
@@ -305,7 +317,7 @@ export function createNews(orders: Orders) {
         for (let id = 0; id < frame.states.length; id++) if (befell(before, frame, id, orders)) ids.push(id);
         if (ids.length > 0) add(kind, ids);
       }
-      for (const { kind, commanded, befell } of SETTLEMENT_EVENTS) if (befell(before, frame)) add(kind, [], commanded ? frame.tick : tick, commanded);
+      for (const { kind, commanded, befell } of SETTLEMENT_EVENTS) if (befell(before, frame)) add(kind, [], commanded ? frame.tick : tick, commanded, before);
       return changed;
     },
     /** Drops the lines that have shown long enough, shows the waiting lines that now have room, and returns whether the shown lines changed. */

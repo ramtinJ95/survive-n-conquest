@@ -104,6 +104,8 @@ export interface SimFrame extends ClockSnapshot {
   readonly fieldTiles: number;
   /** The field tiles whose crop the frost killed in the calendar year the frame's tick is in. */
   readonly frostLostThisYear: number;
+  /** The palisade segments that shamblers' blows felled since the game began. */
+  readonly segmentsFallen: number;
   /** Units of food each workplace's workers cut in the calendar year the frame's tick is in, by site slot. */
   readonly workplaceBroughtIn: Uint16Array;
   /** Field tiles whose crop, sown by each farm's farmers, the frost killed in the calendar year the frame's tick is in, by site slot. */
@@ -229,6 +231,7 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     frostAt: sim.fields.frostAt,
     fieldTiles: sim.fields.count,
     frostLostThisYear: sim.fields.lostThisYear,
+    segmentsFallen: sim.tally.segmentsFallen,
     workplaceBroughtIn: sim.workplaceYears.broughtIn.slice(),
     workplaceLost: sim.workplaceYears.lost.slice(),
     workplaceBroughtInLastYear: sim.workplaceYears.broughtInLastYear.slice(),
