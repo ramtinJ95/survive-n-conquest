@@ -6204,7 +6204,7 @@ const NO_LOG = 'Idle, no log in a stockpile within 30 tiles of the woodshed';
 const WOODCUTTER_DOING = new RegExp(
   `^(${[FETCHING_LOG, CARRYING_LOG, 'Walking to the woodshed to split a log', SPLITTING_LOG, 'Looking for a log', NO_LOG, 'Idle, the woodshed is full', 'Idle, the building sites need the logs', 'Idle, no log carried to a stockpile yet'].join('|')})$`,
 );
-const TOOLBAR_TOOLS = ['Chop', 'Quarry', 'Stockpile', 'House', "Forager's hut", 'Barn', "Hunter's lodge", 'Woodshed', "Tailor's hut", "Spearmaker's hut", 'Field', 'Farm', 'Cancel'];
+const TOOLBAR_TOOLS = ['Chop', 'Quarry', 'Stockpile', 'House', "Forager's hut", 'Barn', "Hunter's lodge", 'Woodshed', "Tailor's hut", "Spearmaker's hut", 'Field', 'Farm', 'Palisade', 'Cancel'];
 
 SCENARIOS.firewood = async (session) => {
   const { said } = siteDriver(session);
@@ -10835,6 +10835,321 @@ SCENARIOS.people = async (session) => {
 };
 
 /** The scenarios a sweep drives: every scenario but those that need a GPU, which run only by name. */
+/**
+ * The `palisade` scenario plays seed 7 with `PALISADE_FOOD` at the camp and no house, so all 8 settlers sleep at the
+ * camp and live to the stray of day 7, and gives at 08:00 on day 1 a Chop drag and three drags of the Palisade tool:
+ * a row south of the camp across the stray's way, in two drags with a gap between them, the first of which crosses a
+ * tree, and a diagonal north of the camp. Every segment lies within 10 tiles of the camp's center, so the rule that
+ * keeps a stray 20 tiles from every building leaves the stray's tile where it is without them. `scripts/palisade.ts`
+ * plays the same game in `src/sim` and gives each line's tiles and refusals, each segment's finish, the stray's walk,
+ * and at each stop the segments, a site's logs, work, and builders, the stray's place, and a preview's line.
+ */
+const PALISADE_FOOD = 1000;
+const PALISADE_SEARCH = `?seed=7&food=${PALISADE_FOOD}`;
+const PALISADE_SIM = join(ROOT, '.claude/skills/verify-survive-n-conquest/scripts/palisade.ts');
+const PALISADE_VIEW = HIDES_YEAR_VIEW;
+const PALISADE_ORDERS = [{ chop: [90, 104, 102, 124] }, { palisade: [139, 135, 132, 135] }, { palisade: [130, 135, 115, 135] }, { palisade: [123, 122, 127, 118] }];
+/** The tile the two drags of the row leave open, the gap of the palisade. */
+const PALISADE_GAP = [131, 135];
+const PALISADE_STOPS = {
+  waiting: { day: 1, time: '12:00', site: [120, 135] },
+  rising: { day: 2, time: '10:50', site: [120, 135] },
+  built: { day: 4, time: '12:00', site: [120, 135] },
+  midnight: { day: 5, time: '00:00', preview: [118, 138, 124, 132] },
+  alarm: { day: 7, time: '19:55' },
+  approach: { day: 7, time: '21:00' },
+  turned: { day: 7, time: '22:20' },
+  gap: { day: 7, time: '23:50' },
+  through: { day: 8, time: '00:10' },
+  removed: { day: 8, time: '08:00', site: [120, 135], remove: [120, 135] },
+  after: { day: 8, time: '08:05', site: [120, 135] },
+};
+/** A segment's middle, 0.75 m over its tile, which a click aims at. */
+const SEGMENT_MIDDLE = 0.75;
+/** The box around a tile's pixel whose picture a check compares. */
+const SEGMENT_HALF = 14;
+
+/** The mean difference, in channel steps, of the box `box` of one screenshot `width` pixels wide and the box `other` of another, the same box unless given. */
+function boxChange(pngA, pngB, width, box, other = box) {
+  const a = ffmpeg(['-i', pngA, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+  const b = pngB === pngA ? a : ffmpeg(['-i', pngB, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+  let total = 0;
+  for (let dy = 0; dy < box.height; dy++) {
+    for (let dx = 0; dx < box.width; dx++) {
+      const i = ((box.y + dy) * width + box.x + dx) * 3;
+      const j = ((other.y + dy) * width + other.x + dx) * 3;
+      for (let channel = 0; channel < 3; channel++) total += Math.abs(a[i + channel] - b[j + channel]);
+    }
+  }
+  return total / (box.width * box.height * 3);
+}
+/** A box that changes by more than this many channel steps has changed in a way the eye sees. */
+const SEGMENT_CHANGE = 8;
+
+const segmentWords = (count) => `${count} palisade ${count === 1 ? 'segment' : 'segments'}`;
+const tookNoneWords = (count, done) => (count === 0 ? '' : ` ${count} ${count === 1 ? 'tile' : 'tiles'} of the line ${done ? 'took' : count === 1 ? 'takes' : 'take'} none.`);
+
+SCENARIOS.palisade = async (session) => {
+  const errors = [];
+  const { reads, text, click } = selectionDriver(session);
+  const { said } = siteDriver(session);
+  const run = spawnSync('bun', [PALISADE_SIM, String(PALISADE_FOOD), JSON.stringify(PALISADE_ORDERS), JSON.stringify(Object.values(PALISADE_STOPS))], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (run.status !== 0) fail(`palisade.ts failed: ${run.stderr}`);
+  const sim = JSON.parse(run.stdout);
+  const at = Object.fromEntries(Object.keys(PALISADE_STOPS).map((name, index) => [name, sim.stops[index]]));
+  const [chop, ...lines] = sim.given;
+  const placed = lines.reduce((sum, { outcome }) => sum + outcome.tiles, 0);
+  const walk = sim.stray.walk.map(([x, y]) => `${x},${y}`);
+  const gapAt = walk.indexOf(PALISADE_GAP.join(','));
+  session.check(
+    'in src/sim the first stray of day 7 walks to the palisade and through its gap, and never stands on a segment',
+    gapAt > 0 && !sim.stray.onSegment && sim.stray.walk.slice(0, gapAt).every(([, y]) => y > PALISADE_GAP[1]) && sim.stray.walk.slice(gapAt + 1).some(([, y]) => y < PALISADE_GAP[1]),
+    `out on (${sim.stray.tile}) at ${sim.stray.out.minute}; its walk ${walk.join(' ')}; on a segment: ${sim.stray.onSegment}`,
+  );
+  session.check(
+    `in src/sim every one of the ${placed} segments stands before the dusk of day 7`,
+    sim.finished.length === placed && at.built.standing === placed,
+    `${sim.finished.length} finished, the last on (${sim.finished.at(-1)?.tile}) at ${sim.finished.at(-1)?.minute}`,
+  );
+
+  const aim = (tiles) => aimSeven(PALISADE_VIEW, tiles, true);
+  const segmentAt = (tile) => aimSeven(PALISADE_VIEW, [[tile[0], tile[1], SEGMENT_MIDDLE]])[0];
+  const strayAt = (stop) => aimSeven(PALISADE_VIEW, [[stop.stray.x - 0.5, stop.stray.y - 0.5, STRAY_MIDDLE]])[0];
+  const box = ({ x, y }) => ({ x: x - SEGMENT_HALF, y: y - SEGMENT_HALF, width: 2 * SEGMENT_HALF, height: 2 * SEGMENT_HALF });
+  const segmentsRow = async (page) => {
+    const found = /Palisade segments(\d+)/.exec((await page.getByRole('status', { name: 'Stockpiles' }).textContent()) ?? '');
+    return found ? Number(found[1]) : null;
+  };
+  const sitePanel = (stop) => ({
+    title: 'Palisade site',
+    Logs: `${stop.site.logs}/2`,
+    Work: stop.site.logs < 2 ? 'Waiting for materials' : `${Math.floor((stop.site.work * 100) / stop.site.workTicks)}%`,
+    Builders: String(stop.site.builders),
+  });
+  const readsSite = (read, wanted) => read?.title === wanted.title && read.rows.Logs === wanted.Logs && read.rows.Work === wanted.Work && read.rows.Builders === wanted.Builders;
+  const heard = new Map();
+  const keepNews = async (page) => {
+    const lines = (await page.getByRole('log', { name: 'Settlement news' }).count()) > 0 ? await page.getByRole('log', { name: 'Settlement news' }).locator('p').allTextContents() : [];
+    for (const line of lines) if (!heard.has(line)) heard.set(line, clockText(await session.gameMinutes(page)));
+  };
+  const reachStop = async (page, name) => {
+    await session.reach(page, PALISADE_STOPS[name]);
+    await session.still(page);
+    await keepNews(page);
+  };
+
+  const play = await session.open(CLIP, { record: true, search: PALISADE_SEARCH, clock: 'paused' });
+  const { page } = play;
+  await takeForageView(session, page, PALISADE_VIEW);
+  const [c0, c1] = aim([chop.order.chop.slice(0, 2), chop.order.chop.slice(2)]);
+  await page.keyboard.press('KeyC');
+  await session.drag(page, c0, c1);
+  const chopped = await said(page, /trees? marked for felling/);
+  session.check('a Chop drag at 08:00 on day 1 marks the trees src/sim marks', chopped === `${chop.outcome.tiles} trees marked for felling.`, `"${chopped}"`);
+  await page.keyboard.press('Escape');
+
+  await page.keyboard.press('KeyN');
+  const tool = page.getByRole('button', { name: 'Palisade', exact: true });
+  const hover = await said(page, /^Click to place a palisade segment here/);
+  session.check(
+    'the N key picks the Palisade tool, whose button is pressed, shows its key, and says what a drag does, and over the map the status line says what a click or a drag does there',
+    (await tool.getAttribute('aria-pressed')) === 'true' && (await tool.getAttribute('aria-keyshortcuts')) === 'KeyN' && /N$/.test((await tool.innerText()).trim()) &&
+      (await tool.getAttribute('title')) === 'Palisade (N)' && hover === 'Click to place a palisade segment here, or drag to draw a line of them.',
+    `pressed ${await tool.getAttribute('aria-pressed')}, keys ${await tool.getAttribute('aria-keyshortcuts')}, title "${await tool.getAttribute('title')}", face "${(await tool.innerText()).replace(/\s+/g, ' ')}"; "${hover}"`,
+  );
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  await session.still(page);
+  await session.screenshot(page, 'palisade-1-toolbar');
+  const toolbar = await page.getByRole('toolbar', { name: 'Orders' }).boundingBox();
+  const buttons = page.getByRole('toolbar', { name: 'Orders' }).getByRole('button');
+  const names = await buttons.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
+  const boxes = [];
+  for (let index = 0; index < (await buttons.count()); index++) boxes.push(await buttons.nth(index).boundingBox());
+  const inside = boxes.every((b) => b && b.y >= 0 && b.y + b.height <= CLIP.height && b.x >= 0 && b.x + b.width <= CLIP.width);
+  const apart = boxes.every((b, index) => index === 0 || b.y >= boxes[index - 1].y + boxes[index - 1].height);
+  session.check(
+    `at ${CLIP.width} by ${CLIP.height} the toolbar holds its ${TOOLBAR_TOOLS.length} tools in one column, Palisade above Cancel, each whole on the page and none over another`,
+    JSON.stringify(names) === JSON.stringify(TOOLBAR_TOOLS) && inside && apart,
+    `${names.join(', ')}; the column runs from ${toolbar.y.toFixed(1)} to ${(toolbar.y + toolbar.height).toFixed(1)} px of ${CLIP.height}, ${toolbar.y.toFixed(1)} px free above it and ${(CLIP.height - toolbar.y - toolbar.height).toFixed(1)} below; tools ${boxes.map((b) => `${b.y.toFixed(0)}+${b.height.toFixed(0)}`).join(' ')}`,
+  );
+
+  const ordered = await session.screenshot(page, 'palisade-2-before');
+  const clipFrom = play.since();
+  for (const [index, { order, line, outcome }] of lines.entries()) {
+    const [x0, y0, x1, y1] = order.palisade;
+    const [from, to] = aim([[x0, y0], [x1, y1]]);
+    const fits = line.filter(([, , refusal]) => refusal === null).length;
+    const pending = `Release to place ${segmentWords(fits)}.${tookNoneWords(line.length - fits, false)}`;
+    await page.mouse.move(from.x, from.y, { steps: 3 });
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 8 });
+    const before = await said(page, pending);
+    await session.still(page);
+    if (index === 0) {
+      const shot = await session.screenshot(page, 'palisade-3-preview');
+      const pixels = orderPixels(shot, CLIP.width, toolbar);
+      session.check(
+        `before the release, by day, the preview marks the ${fits} tiles of the first line that take a segment and the ${line.length - fits} that refuse one`,
+        pixels.fits > 0 && pixels.blocks > 0 && line.length - fits > 0,
+        `${pixels.fits} fits and ${pixels.blocks} blocks pixels; src/sim refuses ${line.filter(([, , refusal]) => refusal).map(([x, y, refusal]) => `(${x}, ${y}) for ${refusal}`).join(', ')}`,
+      );
+    }
+    session.check(`drag ${index + 1} from (${x0}, ${y0}) toward (${x1}, ${y1}): before the release the status line counts the tiles that take a segment and those that refuse one`, before === pending, `"${before}"`);
+    await page.mouse.up();
+    const done = `${segmentWords(outcome.tiles)} placed.${tookNoneWords(outcome.refused, true)}`;
+    const after = await said(page, done);
+    session.check(`drag ${index + 1}: on the release the status line says how many segments it placed`, after === done, `"${after}"`);
+  }
+  await page.keyboard.press('Escape');
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  await session.still(page);
+  const labels = await page.getByRole('status', { name: 'Palisade site' }).count();
+  session.check(`each segment is a site of its own, with its own label: ${placed} Palisade site labels`, labels === placed, `${labels} labels`);
+
+  await reachStop(page, 'waiting');
+  const waiting = await click(page, segmentAt(PALISADE_STOPS.waiting.site));
+  session.check(`at ${at.waiting.minute} a click on the segment (${PALISADE_STOPS.waiting.site}) reads it as a site with no log yet`, readsSite(waiting, sitePanel(at.waiting)), `${text(waiting)}; src/sim: ${JSON.stringify(at.waiting.site)}`);
+  await page.keyboard.press('Escape');
+  await reachStop(page, 'rising');
+  const rising = await click(page, segmentAt(PALISADE_STOPS.rising.site));
+  await session.screenshot(page, 'palisade-4-site-panel');
+  session.check(
+    `at ${at.rising.minute} the segment's site panel reads its 2 logs, its work, and its one builder`,
+    readsSite(rising, sitePanel(at.rising)) && at.rising.site.builders === 1,
+    `${text(rising)}; src/sim: ${JSON.stringify(at.rising.site)}`,
+  );
+  await page.keyboard.press('Escape');
+
+  await reachStop(page, 'built');
+  const built = await click(page, segmentAt(PALISADE_STOPS.built.site));
+  await session.screenshot(page, 'palisade-5-built-panel');
+  session.check(
+    'a finished segment\'s panel names it, reads it as built, and holds the button that removes it',
+    built?.title === 'Palisade' && built.rows.Segment === 'Built' && (await page.getByRole('button', { name: 'Remove the segment' }).isVisible()),
+    text(built),
+  );
+  await page.keyboard.press('Escape');
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  await session.still(page);
+  const day = await session.screenshot(page, 'palisade-6-day');
+  const row = PALISADE_STOPS.built.site;
+  const wallBox = box(segmentAt(row));
+  {
+    const change = boxChange(ordered, day, CLIP.width, wallBox);
+    session.check(`by day the segment (${row}) stands where there was bare ground`, change > SEGMENT_CHANGE, `mean difference ${change.toFixed(1)} over the ${2 * SEGMENT_HALF} px box around it, needs more than ${SEGMENT_CHANGE}`);
+  }
+  const standing = await segmentsRow(page);
+  session.check(`the Stockpiles panel counts the ${at.built.standing} finished segments`, standing === at.built.standing && (await page.getByRole('status', { name: 'Palisade site' }).count()) === 0, `Palisade segments ${standing}`);
+  const cut = play.since();
+
+  await reachStop(page, 'midnight');
+  const night = await session.screenshot(page, 'palisade-7-midnight');
+  {
+    const land = box(segmentAt([row[0], row[1] + 3]));
+    const change = boxChange(night, night, CLIP.width, wallBox, land);
+    session.check(
+      `at midnight the segment (${row}) shows against the land 3 tiles south of it`,
+      change > SEGMENT_CHANGE,
+      `mean difference ${change.toFixed(1)} between the ${2 * SEGMENT_HALF} px boxes around the two, needs more than ${SEGMENT_CHANGE}`,
+    );
+  }
+  const [p0, p1] = aim([PALISADE_STOPS.midnight.preview.slice(0, 2), PALISADE_STOPS.midnight.preview.slice(2)]);
+  const preview = at.midnight.preview;
+  const previewFits = preview.filter(([, , refusal]) => refusal === null).length;
+  const pending = `Release to place ${segmentWords(previewFits)}.${tookNoneWords(preview.length - previewFits, false)}`;
+  await page.keyboard.press('KeyN');
+  await page.mouse.move(p0.x, p0.y, { steps: 3 });
+  await page.mouse.down();
+  await page.mouse.move(p1.x, p1.y, { steps: 8 });
+  const nightLine = await said(page, pending);
+  await session.still(page);
+  const nightShot = await session.screenshot(page, 'palisade-8-preview-midnight');
+  const nightPixels = orderPixels(nightShot, CLIP.width, toolbar);
+  session.check(
+    'at midnight a drag across the palisade previews the tiles that take a segment and the segments that refuse one, and counts them',
+    nightLine === pending && nightPixels.fits > 0 && nightPixels.blocks > 0 && preview.some(([, , refusal]) => refusal === 'site'),
+    `"${nightLine}"; ${nightPixels.fits} fits and ${nightPixels.blocks} blocks pixels; src/sim: ${preview.map(([x, y, refusal]) => `(${x}, ${y}) ${refusal ?? 'fits'}`).join(', ')}`,
+  );
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await page.keyboard.press('Escape');
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  await session.still(page);
+  session.check('Escape before the release orders nothing', (await page.getByRole('status', { name: 'Palisade site' }).count()) === 0 && (await segmentsRow(page)) === at.built.standing, `Palisade segments ${await segmentsRow(page)}`);
+
+  await reachStop(page, 'alarm');
+  const alarmLine = `Day 7, ${sim.stray.alarm.minute.slice(-5)}. A shambler comes from the ${sim.stray.alarm.side}.`;
+  session.check('the news says that a shambler comes from the south', heard.has(alarmLine), `${[...heard.keys()].join(' | ') || 'no lines'}; wanted ${alarmLine}`);
+  await reachStop(page, 'approach');
+  const strayFrom = play.since();
+  const shambler = (read, doing) => read?.title === 'Shambler' && read.rows.Doing === doing;
+  await reachStop(page, 'turned');
+  const turned = await click(page, strayAt(at.turned));
+  session.check(
+    `at ${at.turned.minute} the stray, south of the palisade, has turned toward its gap`,
+    shambler(turned, 'Walking to the settlement') && Math.floor(at.turned.stray.x) === PALISADE_GAP[0] && at.turned.stray.y > PALISADE_GAP[1] + 1,
+    `${text(turned)}; src/sim puts it at (${at.turned.stray.x.toFixed(2)}, ${at.turned.stray.y.toFixed(2)})`,
+  );
+  await page.keyboard.press('Escape');
+  await reachStop(page, 'gap');
+  const inGap = await click(page, strayAt(at.gap));
+  await session.screenshot(page, 'palisade-9-gap');
+  session.check(
+    `at ${at.gap.minute} a click on the gap (${PALISADE_GAP}) selects the stray that walks through it`,
+    inGap?.title === 'Shambler' && Math.floor(at.gap.stray.x) === PALISADE_GAP[0] && Math.floor(at.gap.stray.y) === PALISADE_GAP[1],
+    `${text(inGap)}; src/sim puts it at (${at.gap.stray.x.toFixed(2)}, ${at.gap.stray.y.toFixed(2)})`,
+  );
+  await page.keyboard.press('Escape');
+  await reachStop(page, 'through');
+  const through = await click(page, strayAt(at.through));
+  session.check(`at ${at.through.minute} the stray stands north of the palisade, on the camp's side`, through?.title === 'Shambler' && at.through.stray.y < PALISADE_GAP[1], `${text(through)}; src/sim puts it at (${at.through.stray.x.toFixed(2)}, ${at.through.stray.y.toFixed(2)})`);
+  await page.keyboard.press('Escape');
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  await session.still(page);
+  const strayTo = play.since();
+
+  await reachStop(page, 'removed');
+  const removeAt = segmentAt(PALISADE_STOPS.removed.remove);
+  const kept = await session.screenshot(page, 'palisade-10-before-removal');
+  const segment = await click(page, removeAt);
+  const removeButton = page.getByRole('button', { name: 'Remove the segment' });
+  const offered = segment?.title === 'Palisade' && (await removeButton.isVisible());
+  if (offered) await removeButton.click();
+  await session.settle(page);
+  const left = await reads(page);
+  await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+  await session.still(page);
+  const removed = await session.screenshot(page, 'palisade-11-removed');
+  const counted = await segmentsRow(page);
+  session.check(
+    `at ${at.removed.minute} the Remove button of a finished segment's panel takes it down: the panel closes and the Stockpiles panel counts one segment fewer`,
+    offered && left === null && counted === at.removed.standing - 1,
+    `${text(segment)}; after the press ${text(left)}; Palisade segments ${counted}, ${at.removed.standing} before`,
+  );
+  {
+    const change = boxChange(kept, removed, CLIP.width, box(removeAt));
+    session.check(`the removed segment (${PALISADE_STOPS.removed.remove}) is gone from the picture`, change > SEGMENT_CHANGE, `mean difference ${change.toFixed(1)} over the ${2 * SEGMENT_HALF} px box around it, needs more than ${SEGMENT_CHANGE}`);
+  }
+  await reachStop(page, 'after');
+  const gone = await click(page, removeAt);
+  session.check(
+    'its tile is open ground again, which a click selects nothing on, and src/sim frees its slot and gives no log back',
+    gone === null && at.after.site.state === 'Free',
+    `${text(gone)}; src/sim: ${JSON.stringify(at.after.site)}`,
+  );
+
+  await session.finishClips(play.context, page, [
+    { label: 'palisade-built', from: clipFrom, to: cut, decimate: true, width: 560, frames: 48 },
+    { label: 'palisade-gap', from: strayFrom, to: strayTo, decimate: true, width: 560, frames: 40 },
+  ]);
+  errors.push(...play.errors);
+  session.check('no page errors', errors.length === 0, errors.join(' | ') || 'none');
+};
+
 const SWEEP = Object.keys(SCENARIOS).filter((name) => !SCENARIOS[name].gpu);
 const GPU_ONLY = Object.keys(SCENARIOS).filter((name) => SCENARIOS[name].gpu);
 
