@@ -1,4 +1,4 @@
-import { openFlowTile, rebuildFlowField } from './flowField';
+import { type FlowField, closeFlowTiles, openFlowTile, rebuildFlowField } from './flowField';
 import { type TileKind, walkable } from './map';
 import type { Sim } from './sim';
 
@@ -24,16 +24,35 @@ export function noteTileChange(sim: Sim, tile: number): void {
   changes.tiles[changes.count++] = tile;
 }
 
-/** Changes the kind of a tile, records the change for the renderer, and brings the routes up to date. */
+/** Nobody reads what the monsters' field gained and lost, so each change of it forgets them, and its lists never fill. */
+function forgetChanges(flow: FlowField): void {
+  flow.gainedCount = 0;
+  flow.lostCount = 0;
+}
+
+/** Changes the kind of a tile, records the change for the renderer, and brings both routes to the camp up to date. */
 export function changeTile(sim: Sim, tile: number, kind: TileKind): void {
-  const { map, flow } = sim;
+  const { map, flow, monsterFlow } = sim;
   if (map.kinds[tile] === kind) return;
   const wasWalkable = walkable(map, tile);
   map.kinds[tile] = kind;
   noteTileChange(sim, tile);
   const isWalkable = walkable(map, tile);
-  if (isWalkable && !wasWalkable) openFlowTile(map, flow, tile);
-  else if (wasWalkable && !isWalkable) rebuildFlowField(map, flow);
+  if (isWalkable && !wasWalkable) {
+    openFlowTile(map, flow, tile);
+    openFlowTile(map, monsterFlow, tile);
+  } else if (wasWalkable && !isWalkable) {
+    rebuildFlowField(map, flow);
+    rebuildFlowField(map, monsterFlow);
+  }
+  forgetChanges(monsterFlow);
+}
+
+/** Brings both routes to the camp up to date after `count` tiles of `tiles` stopped settlers, their kinds already set. */
+export function closeTiles(sim: Sim, tiles: Int32Array, count: number): void {
+  closeFlowTiles(sim.map, sim.flow, tiles, count);
+  closeFlowTiles(sim.map, sim.monsterFlow, tiles, count);
+  forgetChanges(sim.monsterFlow);
 }
 
 /**

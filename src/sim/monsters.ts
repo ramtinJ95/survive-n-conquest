@@ -178,18 +178,19 @@ export function nearSettlement(sim: Sim, x: number, y: number, reach: number): b
 
 /**
  * Lists in `candidates` the tiles a stray may come out on and returns how many:
- * walkable tiles with a walk to the camp, `STRAY_RING` tiles from it in a
- * straight line, and, when `clear`, with no settler or building within
- * `CLEAR_OF`. With none, the ring's far edge moves out by `RING_WIDENS` until it
- * passes the map's farthest corner. It lists the villagers in the grid first,
- * so it answers for where they stand when it is called outside a tick.
+ * walkable tiles with a walk to the camp in the monsters' field, `STRAY_RING`
+ * tiles from it in a straight line, and, when `clear`, with no settler or
+ * building within `CLEAR_OF`. With none, the ring's far edge moves out by
+ * `RING_WIDENS` until it passes the map's farthest corner. It lists the
+ * villagers in the grid first, so it answers for where they stand when it is
+ * called outside a tick.
  */
 export function strayTiles(sim: Sim, clear: boolean): number {
-  const { map, flow, monsters } = sim;
+  const { map, monsterFlow, monsters } = sim;
   gridVillagers(sim);
   const { size } = map;
-  const campX = (flow.goal % size) + 0.5;
-  const campY = Math.floor(flow.goal / size) + 0.5;
+  const campX = (monsterFlow.goal % size) + 0.5;
+  const campY = Math.floor(monsterFlow.goal / size) + 0.5;
   const corner = Math.hypot(Math.max(campX, size - campX), Math.max(campY, size - campY));
   let count = 0;
   for (let near: number = STRAY_RING.near, far: number = STRAY_RING.far; count === 0 && near <= corner; near = far, far += RING_WIDENS) {
@@ -204,7 +205,7 @@ export function strayTiles(sim: Sim, clear: boolean): number {
         const distance = dx * dx + dy * dy;
         if (distance > far * far || distance < near * near) continue;
         const tile = ty * size + tx;
-        if (!walkable(map, tile) || flow.next[tile] === -1) continue;
+        if (!walkable(map, tile) || monsterFlow.next[tile] === -1) continue;
         if (clear && nearSettlement(sim, tx + 0.5, ty + 0.5, CLEAR_OF)) continue;
         monsters.candidates[count++] = tile;
       }
@@ -255,11 +256,12 @@ export function campSide(sim: Sim, x: number, y: number): Side {
 
 /**
  * One tick of a shambler's walk, `SHAMBLER_STEP` tiles from tile center to tile
- * center. It stands on the last tile of its walk before the camp's, beside the
- * fire, at the tile it came out on, and where a building now stands in its way.
+ * center, in along the monsters' field or back along its trail. It stands on
+ * the last tile of its walk before the camp's, beside the fire, at the tile it
+ * came out on, and where a building now stands in its way.
  */
 function shamble(sim: Sim, row: number): void {
-  const { map, flow, monsters } = sim;
+  const { map, monsterFlow, monsters } = sim;
   const { size } = map;
   const { x, y, trail, trailLength } = monsters;
   const base = row * TRAIL;
@@ -268,12 +270,12 @@ function shamble(sim: Sim, row: number): void {
   while (left > 0) {
     const length = trailLength[row]!;
     const at = trail[base + length - 1]!;
-    const to = back ? at : flow.next[at]!;
+    const to = back ? at : monsterFlow.next[at]!;
     if (back) {
       const here = tileAt(map, x[row]!, y[row]!);
       const apart = Math.max(Math.abs((here % size) - (to % size)), Math.abs(Math.floor(here / size) - Math.floor(to / size)));
       if (here !== to && (apart > 1 || !stepAllowed(map, here, to))) return;
-    } else if (to < 0 || to === flow.goal) return;
+    } else if (to < 0 || to === monsterFlow.goal) return;
     const toX = (to % size) + 0.5;
     const toY = Math.floor(to / size) + 0.5;
     const dx = toX - x[row]!;

@@ -252,8 +252,10 @@ export interface Sim {
   /** The simulation's own copy of the map. Only the simulation changes it, and `takeTileChanges` reports each change. */
   readonly map: TileMap;
   readonly camp: number;
-  /** Routes to the camp, for the villagers who walk home at dusk and for the monsters. */
+  /** Routes to the camp, for the villagers and for the benchmark's looping monsters. */
   readonly flow: FlowField;
+  /** Routes to the camp for a shambler's walk in, its chase round what blocks it, and a stray's spawn rule. */
+  readonly monsterFlow: FlowField;
   readonly tileChanges: TileChanges;
   readonly villagers: Villagers;
   readonly households: Households;
@@ -354,6 +356,7 @@ export function createSim(source: TileMap, population: Population): Sim {
     map,
     camp,
     flow,
+    monsterFlow: createFlowField(map, camp),
     tileChanges: createTileChanges(map.size * map.size),
     villagers,
     households,

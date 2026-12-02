@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { Building } from './buildings';
+import { TICKS_PER_DAY } from './calendar';
 import { campTile } from './camp';
 import { type FlowField, closeFlowTiles, createFlowField, openFlowTile } from './flowField';
+import { Good, STACK_LIMIT } from './goods';
 import { DIRECTIONS, TileKind, type TileMap, copyMap, crossTo, passable, stepLength, stepTo, walkable } from './map';
 import { generateMap } from './mapgen';
 import { hash } from './noise';
+import { openGround } from './orders';
+import { NO_STRAYS, applyCommand, createSim, step } from './sim';
 import { at, mapFrom } from './testMaps';
 
 /** Builds a segment on each tile `S` marks, which `mapFrom` does not draw, and returns the map and its segments. */
@@ -116,5 +121,31 @@ describe('a flow field that weighs segments', () => {
     for (const tile of standing) open.kinds[tile] = TileKind.Grass;
     const land = createFlowField(open, flow.goal);
     for (let tile = 0; tile < size * size; tile++) expect(flow.next[tile] !== -1, `tile ${tile}`).toBe(land.next[tile] !== -1);
+  });
+});
+
+describe("the monsters' field", () => {
+  it("holds the settlers' walks and steps on every tile in a game with no palisade, while houses and a hut finish and rock is quarried", () => {
+    const map = generateMap(7, 96);
+    const stacks = [Good.Log, Good.Log, Good.Log, Good.Log, Good.Log, Good.Stone, Good.Stone];
+    for (let y = 40, placed = 0; placed < stacks.length; y++) {
+      for (let x = 52; x < 60 && placed < stacks.length; x++) {
+        if (!openGround(map, at(map, x, y))) continue;
+        map.stackGood[at(map, x, y)] = stacks[placed++]!;
+        map.stackSize[at(map, x, y)] = STACK_LIMIT;
+      }
+    }
+    const sim = createSim(map, { villagers: 8, monsters: 0, strayNight: NO_STRAYS });
+    const campX = sim.camp % map.size;
+    const campY = Math.floor(sim.camp / map.size);
+    applyCommand(sim, { kind: 'markArea', order: 'quarry', area: { x0: campX - 25, y0: campY - 25, x1: campX + 25, y1: campY + 25 } });
+    for (const [building, x] of [[Building.Hut, campX - 4], [Building.House, campX - 1], [Building.House, campX + 2]] as const) {
+      expect(applyCommand(sim, { kind: 'place', building, x, y: campY - 4 })).toMatchObject({ ok: true });
+    }
+    for (let tick = 0; tick < 2 * TICKS_PER_DAY; tick++) step(sim);
+    expect(sim.tally.built).toBe(3);
+    expect(sim.tally.quarried).toBeGreaterThan(40);
+    expect(Array.from(sim.monsterFlow.next)).toEqual(Array.from(sim.flow.next));
+    expect(Array.from(sim.monsterFlow.walk)).toEqual(Array.from(sim.flow.walk));
   });
 });

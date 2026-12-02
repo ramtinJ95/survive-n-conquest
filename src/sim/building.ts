@@ -1,5 +1,4 @@
 import { Building, Job, MAX_SIDE, footprintStart, kindOf, needOf, siteX0, siteY0 } from './buildings';
-import { closeFlowTiles } from './flowField';
 import { GOOD_KINDS, Good, STACK_LIMIT, type Unit } from './goods';
 import { openHouse } from './households';
 import { openWorkplace } from './jobs';
@@ -9,7 +8,7 @@ import { planPath } from './paths';
 import type { Sim } from './sim';
 import type { TaskKind } from './tasks';
 import { openStore } from './stores';
-import { changeTile, noteTileChange } from './tileChanges';
+import { changeTile, closeTiles, noteTileChange } from './tileChanges';
 import { type TileSet, createTileSet, nearestOpen, setOpen } from './tileSet';
 import { resetWorkplaceYears } from './workplaceYears';
 
@@ -166,7 +165,7 @@ export function finishBuilding(sim: Sim, slot: number): void {
   finishSite(orders, slot);
   if (orders.sites.kind[slot] === Building.House) openHouse(sim.households, sim.villagers, slot);
   openStore(orders, sim.stores, slot);
-  closeFlowTiles(map, sim.flow, siteTasks.closing, tiles);
+  closeTiles(sim, siteTasks.closing, tiles);
   sim.tally.built += 1;
   refreshSite(sim, slot);
   if (kindOf(orders.sites, slot).places > 0) openWorkplace(sim, slot);
