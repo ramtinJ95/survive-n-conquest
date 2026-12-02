@@ -1,8 +1,17 @@
-import { DIRECTIONS, type TileMap, stepAllowed, stepLength, stepTo, walkable } from './map';
+import { DIRECTIONS, type TileMap, crossAllowed, crossTo, passable, stepAllowed, stepLength, stepTo, walkable } from './map';
 import { type TileHeap, createTileHeap, popTile, pushTile } from './tileHeap';
 
 /** Monsters enter on walkable tiles this close to the map edge. */
 export const ENTRY_BAND = 4;
+/** In a field that weighs segments, a step onto a palisade segment costs this many times a step onto open land. */
+export const SEGMENT_WALK = 20;
+/**
+ * Taken off each step onto a segment, so that a way through a segment that costs
+ * as much as the way round is the cheaper one, as the brief's "a tie included"
+ * asks. It lies far above the rounding of a walk's sum and far below the
+ * smallest difference between two walks of a map.
+ */
+const SEGMENT_TIE = 1e-6;
 
 /**
  * Shortest walks over land from every tile to one goal tile, for any number of
@@ -18,6 +27,12 @@ export interface FlowField {
   /** The first `entranceCount` entries are the walkable tiles within `ENTRY_BAND` of the map edge that have a walk to the goal. */
   readonly entrances: Int32Array;
   entranceCount: number;
+  /**
+   * 1 on each palisade segment, which a field that weighs segments crosses at
+   * `SEGMENT_WALK` times the cost of a step onto open land, or null in a field
+   * that segments stop. In either a segment blocks a corner.
+   */
+  readonly segments: Uint8Array | null;
   /**
    * The first `gainedCount` are the tiles that gained a walk to the goal since
    * whoever reads them last set `gainedCount` to 0. A rebuild lists every tile
@@ -47,16 +62,17 @@ function entryBandTiles(size: number): number {
 /** Settles every queued tile and spreads shorter walks from it, as Dijkstra's search does. */
 function spread(map: TileMap, flow: FlowField): void {
   const { size } = map;
-  const { walk, next, heap, entrances, gained } = flow;
+  const { walk, next, heap, entrances, gained, segments } = flow;
   while (heap.size > 0) {
     const tile = popTile(heap);
     const x = tile % size;
     const y = (tile - x) / size;
     const here = walk[tile]!;
+    const segment = segments !== null && segments[tile] === 1;
     for (let direction = 0; direction < DIRECTIONS; direction++) {
-      const neighbor = stepTo(map, x, y, direction);
+      const neighbor = segments === null ? stepTo(map, x, y, direction) : crossTo(map, x, y, direction, segments);
       if (neighbor < 0) continue;
-      const through = here + stepLength(direction);
+      const through = segment ? here + stepLength(direction) * SEGMENT_WALK - SEGMENT_TIE : here + stepLength(direction);
       const before = walk[neighbor]!;
       if (through >= before) continue;
       if (before === Infinity) {
@@ -85,8 +101,8 @@ export function rebuildFlowField(map: TileMap, flow: FlowField): void {
   spread(map, flow);
 }
 
-/** Builds the flow field to one goal tile, such as the camp. */
-export function createFlowField(map: TileMap, goal: number): FlowField {
+/** Builds the flow field to one goal tile, such as the camp, that weighs the `segments` it is given or that segments stop. */
+export function createFlowField(map: TileMap, goal: number, segments: Uint8Array | null = null): FlowField {
   const tiles = map.size * map.size;
   const flow: FlowField = {
     goal,
@@ -94,6 +110,7 @@ export function createFlowField(map: TileMap, goal: number): FlowField {
     walk: new Float64Array(tiles),
     entrances: new Int32Array(entryBandTiles(map.size)),
     entranceCount: 0,
+    segments,
     gained: new Int32Array(tiles),
     gainedCount: 0,
     lost: new Int32Array(tiles),
@@ -107,10 +124,12 @@ export function createFlowField(map: TileMap, goal: number): FlowField {
 }
 
 /**
- * Brings the field up to date after `tile` turned walkable. Only walks can grow
- * shorter, so the search restarts from the tiles around it with the walks they
- * have. The 3x3 around the tile is queued, not only the tile, because its side
- * neighbors gain diagonal steps past it.
+ * Brings the field up to date after `tile` turned walkable, its kind and
+ * segments already set. Only walks can grow shorter, so the search restarts
+ * from the tiles around it with the walks they have. The 3x3 around the tile is
+ * queued, not only the tile, because its side neighbors gain diagonal steps
+ * past it. In a field that weighs segments, a segment that opened kept its
+ * walk, and queuing it spreads the cheaper steps onto it.
  */
 export function openFlowTile(map: TileMap, flow: FlowField, tile: number): void {
   const { size } = map;
@@ -128,14 +147,15 @@ export function openFlowTile(map: TileMap, flow: FlowField, tile: number): void 
 
 /**
  * Brings the field up to date after `count` tiles of `tiles` stopped walkers,
- * whose kinds are already set. Only a walk whose route ran through them, or
- * cut a corner they now block, can grow longer, so only those tiles search
- * again, from the walks around them that still stand. A tile that finds no
- * walk is listed in `lost`, and a tile that finds a longer one is not a gain.
+ * or, in a field that weighs segments, became segments, whose kinds and
+ * segments are already set. Only a walk whose route stepped onto them, or cut
+ * a corner they now block, can grow longer, so only those tiles search again,
+ * from the walks around them that still stand. A tile that finds no walk is
+ * listed in `lost`, and a tile that finds a longer one is not a gain.
  */
 export function closeFlowTiles(map: TileMap, flow: FlowField, tiles: Int32Array, count: number): void {
   const { size } = map;
-  const { walk, next, stale, entrances } = flow;
+  const { walk, next, stale, entrances, segments } = flow;
   let staleCount = 0;
   for (let i = 0; i < count; i++) {
     const tile = tiles[i]!;
@@ -144,7 +164,7 @@ export function closeFlowTiles(map: TileMap, flow: FlowField, tiles: Int32Array,
     for (let ny = Math.max(y - 1, 0); ny <= Math.min(y + 1, size - 1); ny++) {
       for (let nx = Math.max(x - 1, 0); nx <= Math.min(x + 1, size - 1); nx++) {
         const near = ny * size + nx;
-        if (next[near] === -1 || near === flow.goal || stepAllowed(map, near, next[near]!)) continue;
+        if (next[near] === -1 || near === flow.goal || (next[near] !== tile && (segments === null ? stepAllowed(map, near, next[near]!) : crossAllowed(map, near, next[near]!, segments)))) continue;
         walk[near] = Infinity;
         next[near] = -1;
         stale[staleCount++] = near;
@@ -174,7 +194,7 @@ export function closeFlowTiles(map: TileMap, flow: FlowField, tiles: Int32Array,
   flow.entranceCount = kept;
   for (let i = 0; i < staleCount; i++) {
     const tile = stale[i]!;
-    if (!walkable(map, tile)) continue;
+    if (segments === null ? !walkable(map, tile) : !passable(map, tile, segments)) continue;
     const x = tile % size;
     const y = (tile - x) / size;
     for (let ny = Math.max(y - 1, 0); ny <= Math.min(y + 1, size - 1); ny++) {
