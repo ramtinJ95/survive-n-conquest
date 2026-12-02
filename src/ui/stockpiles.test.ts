@@ -5,7 +5,7 @@ import { MAX_SITES, SiteState, applyOrder, createOrders } from '../sim/orders';
 import { CAMP_STORE, STORES, StoreKind } from '../sim/stores';
 import { at, mapFrom } from '../sim/testMaps';
 import { VillagerState } from '../sim/villagerState';
-import { storeTotals, jobCounts, stockpileTotals, workshopTotal } from './stockpiles';
+import { storeTotals, jobCounts, segmentCount, stockpileTotals, workshopTotal } from './stockpiles';
 
 const ROWS = Array.from({ length: 12 }, () => '.'.repeat(12));
 
@@ -122,5 +122,18 @@ describe('workshopTotal', () => {
     held[site] = 5;
     held[shed] = 40;
     expect([workshopTotal(orders, held, Good.Spear), workshopTotal(orders, held, Good.Firewood)]).toEqual([15, 40]);
+  });
+});
+
+describe('segmentCount', () => {
+  it('counts the finished palisade segments, and neither their sites nor other buildings', () => {
+    const map = mapFrom(ROWS);
+    const orders = createOrders(map);
+    expect(applyOrder(map, orders, { kind: 'palisade', x0: 0, y0: 2, x1: 4, y1: 2 })).toMatchObject({ ok: true, tiles: 5 });
+    applyOrder(map, orders, { kind: 'place', building: Building.Hut, x: 8, y: 8 });
+    expect(segmentCount(orders)).toBe(0);
+    for (const x of [0, 2, 3]) orders.sites.state[orders.siteOf[at(map, x, 2)]!] = SiteState.Built;
+    orders.sites.state[orders.siteOf[at(map, 8, 8)]!] = SiteState.Built;
+    expect(segmentCount(orders)).toBe(3);
   });
 });
