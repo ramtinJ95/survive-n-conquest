@@ -3,7 +3,7 @@ import { Preview } from '../render/orderMarks';
 import { Building } from '../sim/buildings';
 import { applyOrder, createOrders } from '../sim/orders';
 import { at, mapFrom } from '../sim/testMaps';
-import { ROVING_KEYS, TOOLS, orderFor, outcomeWords, sitePreview } from './orders';
+import { ROVING_KEYS, TOOLS, linePreview, orderFor, outcomeWords, sitePreview } from './orders';
 
 const toolFor = (code: string) => TOOLS.find((tool) => tool.codes.includes(code))!;
 
@@ -95,8 +95,8 @@ describe("the tailor's hut tool", () => {
     expect(sitePreview(map, orders, Building.Hut, 5, 5).line).toBe("Cannot build here. A tailor's hut stands in the way.");
   });
 
-  it("is the ninth of thirteen tools, before the spearmaker's hut, Field, Farm, and Cancel, each on its own key", () => {
-    expect(TOOLS.map(({ key }) => key)).toEqual(['C', 'M', 'P', 'H', 'G', 'B', 'L', 'K', 'T', 'J', 'I', 'O', 'Del']);
+  it("is the ninth of fourteen tools, before the spearmaker's hut, Field, Farm, Palisade, and Cancel, each on its own key", () => {
+    expect(TOOLS.map(({ key }) => key)).toEqual(['C', 'M', 'P', 'H', 'G', 'B', 'L', 'K', 'T', 'J', 'I', 'O', 'N', 'Del']);
   });
 });
 
@@ -111,6 +111,53 @@ describe("the spearmaker's hut tool", () => {
     const { map, orders } = ground();
     expect(outcomeWords(map, orders, applyOrder(map, orders, command), command)).toBe("Spearmaker's hut site placed.");
     expect(sitePreview(map, orders, Building.Hut, 5, 5).line).toBe("Cannot build here. A spearmaker's hut stands in the way.");
+  });
+});
+
+describe('the palisade tool', () => {
+  it('is picked with N, says what a drag does, and sends the line from the tile the drag went down on to the tile it came up on', () => {
+    const palisade = toolFor('KeyN');
+    expect(palisade).toMatchObject({ id: 'palisade', label: 'Palisade', key: 'N' });
+    expect(palisade.hint).toBe('Drag along a row, a column, or a diagonal to draw a palisade: a segment of 2 logs on each tile.');
+    const from = { x: 2, y: 3, onMap: true };
+    expect(orderFor(palisade, from, { x: 9, y: 4, onMap: true })).toEqual({ kind: 'palisade', x0: 2, y0: 3, x1: 9, y1: 4 });
+    expect(orderFor(palisade, from, from)).toEqual({ kind: 'palisade', x0: 2, y0: 3, x1: 2, y1: 3 });
+    expect(orderFor(palisade, { x: 0, y: 3, onMap: false }, from)).toBeNull();
+  });
+
+  it('previews each tile of the line as fitting or refused, in the order the command checks them, and counts both before the release', () => {
+    const { map, orders } = ground();
+    const preview = linePreview(map, orders, 9, 2, 15, 2, true);
+    expect(preview.tiles).toEqual([9, 10, 11, 12, 13, 14, 15].map((x) => at(map, x, 2)));
+    expect(preview.kinds).toEqual([Preview.Fits, Preview.Fits, Preview.Fits, Preview.Blocks, Preview.Blocks, Preview.Fits, Preview.Fits]);
+    expect(preview).toMatchObject({ line: 'Release to place 5 palisade segments. 2 tiles of the line take none.', refused: false });
+    expect(linePreview(map, orders, 9, 2, 11, 2, true).line).toBe('Release to place 3 palisade segments.');
+    expect(linePreview(map, orders, 9, 2, 12, 2, true).line).toBe('Release to place 3 palisade segments. 1 tile of the line takes none.');
+    expect(linePreview(map, orders, 4, 4, 4, 4, false)).toMatchObject({
+      kinds: [Preview.Fits],
+      line: 'Click to place a palisade segment here, or drag to draw a line of them.',
+      refused: false,
+    });
+  });
+
+  it('says why when no tile of the line takes a segment, from the first that refuses one', () => {
+    const { map, orders } = ground();
+    expect(linePreview(map, orders, 12, 2, 13, 3, true)).toMatchObject({
+      kinds: [Preview.Blocks, Preview.Blocks],
+      line: 'Cannot build here. A palisade cannot stand in water.',
+      refused: true,
+    });
+  });
+
+  it('says how many segments it placed and how many tiles of the line took none, or why none fit', () => {
+    const { map, orders } = ground();
+    const sent = { kind: 'palisade', x0: 9, y0: 2, x1: 15, y1: 2 } as const;
+    const placed = applyOrder(map, orders, sent);
+    expect(outcomeWords(map, orders, placed, sent)).toBe('5 palisade segments placed. 2 tiles of the line took none.');
+    const again = applyOrder(map, orders, sent);
+    expect(outcomeWords(map, orders, again, sent)).toBe('Cannot build here. Another palisade stands in the way.');
+    const one = { kind: 'palisade', x0: 4, y0: 8, x1: 4, y1: 8 } as const;
+    expect(outcomeWords(map, orders, applyOrder(map, orders, one), one)).toBe('1 palisade segment placed.');
   });
 });
 

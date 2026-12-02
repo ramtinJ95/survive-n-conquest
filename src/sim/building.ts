@@ -4,12 +4,12 @@ import { GOOD_KINDS, Good, STACK_LIMIT, type Unit } from './goods';
 import { openHouse } from './households';
 import { openWorkplace } from './jobs';
 import { TileKind, type TileMap, sideOf } from './map';
-import { Claim, MAX_SITES, type Orders, SiteState, finishSite, setSiteWork } from './orders';
+import { Claim, MAX_SITES, type Orders, SiteState, finishSite, removeSegment, setSiteWork } from './orders';
 import { planPath } from './paths';
 import type { Sim } from './sim';
 import type { TaskKind } from './tasks';
 import { openStore } from './stores';
-import { noteTileChange } from './tileChanges';
+import { changeTile, noteTileChange } from './tileChanges';
 import { type TileSet, createTileSet, nearestOpen, setOpen } from './tileSet';
 import { resetWorkplaceYears } from './workplaceYears';
 
@@ -170,6 +170,18 @@ export function finishBuilding(sim: Sim, slot: number): void {
   sim.tally.built += 1;
   refreshSite(sim, slot);
   if (kindOf(orders.sites, slot).places > 0) openWorkplace(sim, slot);
+}
+
+/**
+ * Takes down a finished palisade segment. Its tile opens as grass, its slot is
+ * free, and its logs are gone. A slot that holds no finished segment is left as it is.
+ */
+export function takeDownSegment(sim: Sim, slot: number): void {
+  const { sites } = sim.orders;
+  if (slot < 0 || slot >= MAX_SITES || sites.state[slot] !== SiteState.Built || sites.kind[slot] !== Building.Palisade) return;
+  const tile = siteAnchor(sim.orders, slot);
+  removeSegment(sim.orders, slot);
+  changeTile(sim, tile, TileKind.Grass);
 }
 
 function cornerTile(orders: Orders, slot: number, corner: number): number {

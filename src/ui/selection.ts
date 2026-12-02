@@ -367,6 +367,8 @@ export const ROW_WORDS = {
   levy: { called: 'Called by the bell', exempt: 'Exempt', levied: (men: number) => `${men} levied` },
   levyButton: { exempt: { text: 'Exempt', name: 'Exempt from the levy' }, call: { text: 'Call', name: 'Call to the levy' } },
   health: (health: number) => `${health} of ${VILLAGER_HEALTH}, wounded`,
+  segment: { built: 'Built' },
+  removeButton: { text: 'Remove', name: 'Remove the segment' },
 } as const;
 
 const FIELD_STATE_WORDS: Readonly<Record<FieldState, string>> = {
@@ -955,6 +957,18 @@ export const PANELS: Panels = {
       read: ({ frame }, { slot }) => FARM_WORDS.year(frame.workplaceBroughtInLastYear[slot]!, frame.workplaceLostLastYear[slot]!),
     },
   ]),
+  palisadeSite: sitePanel(Building.Palisade),
+  palisade: {
+    title: 'Palisade',
+    note: 'A segment of the palisade. Removed, its logs are lost.',
+    rows: [
+      {
+        label: 'Segment',
+        read: () => ROW_WORDS.segment.built,
+        buttons: [{ text: ROW_WORDS.removeButton.text, name: ROW_WORDS.removeButton.name, press: (_facts, { slot }) => ({ kind: 'removeSegment', slot }) }],
+      },
+    ],
+  },
   spearmakerSite: sitePanel(Building.Spearmaker),
   spearmaker: workshopPanel(
     Building.Spearmaker,

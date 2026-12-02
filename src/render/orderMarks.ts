@@ -48,6 +48,7 @@ export const ORDER_COLORS = {
   tailor: SITE,
   farm: SITE,
   spearmaker: SITE,
+  palisade: SITE,
   field: '#ffe14d',
   cancel: '#ff4d8d',
   fits: '#7dff8a',
@@ -246,6 +247,28 @@ function createGhost() {
   return { ghost, faces, edges };
 }
 
+/**
+ * A post over each tile of the palisade's line under a drag, in the preview's
+ * pure green where a segment fits and its red where none does. It is drawn
+ * over the trees and the buildings, as the ghost of a building is, so a tile
+ * that a tree or a segment refuses still reads. Thin and opaque, it keeps its
+ * color by day and at night and leaves the tile around it in view.
+ */
+const POST = { side: 0.3, height: 1.2 };
+
+function createPosts(size: number): InstancedMesh {
+  const posts = new InstancedMesh(
+    new BoxGeometry(POST.side, POST.height, POST.side),
+    new MeshBasicMaterial({ depthTest: false, depthWrite: false, fog: false, toneMapped: false }),
+    size,
+  );
+  posts.name = 'palisade-posts';
+  posts.count = 0;
+  posts.frustumCulled = false;
+  posts.renderOrder = 10;
+  return posts;
+}
+
 const PIN_SIZE = 0.55;
 const PIN_FLOAT = 1.1;
 const OUTLINE = 1.35;
@@ -318,6 +341,8 @@ export function createOrderMarks(
 
   let trees = 0;
   const { ghost, faces, edges } = createGhost();
+  const posts = createPosts(size);
+  const postColors = { fits: new Color(ORDER_COLORS.fits), blocks: new Color(ORDER_COLORS.cancel) };
   const pose = new Object3D();
   for (let tile = 0; tile < size * size; tile++) if (treeTop(tile, pose.position)) trees++;
   const pinScale = { value: 1 };
@@ -338,7 +363,21 @@ export function createOrderMarks(
   const previewed: number[] = [];
 
   return {
-    meshes: [outlines, pins, ghost],
+    meshes: [outlines, pins, ghost, posts],
+
+    /** Stands a post over each of `tiles`, green where `kinds` says a segment fits and red where it blocks. Pass no tiles to clear them. */
+    showPosts(tiles: ArrayLike<number>, kinds: ArrayLike<Preview>) {
+      for (let i = 0; i < tiles.length; i++) {
+        const tile = tiles[i]!;
+        pose.position.set((tile % size) + 0.5 - size / 2, Math.max(map.heights[tile]!, 0) + POST.height / 2, Math.floor(tile / size) + 0.5 - size / 2);
+        pose.updateMatrix();
+        posts.setMatrixAt(i, pose.matrix);
+        posts.setColorAt(i, kinds[i] === Preview.Fits ? postColors.fits : postColors.blocks);
+      }
+      posts.count = tiles.length;
+      posts.instanceMatrix.needsUpdate = true;
+      if (posts.instanceColor) posts.instanceColor.needsUpdate = true;
+    },
 
     /** Stands the ghost of a building on a square of tiles from its top left, in green when it fits and red when not, or hides it. */
     showGhost(footprint: { x0: number; y0: number; side: number } | null, fits: boolean) {

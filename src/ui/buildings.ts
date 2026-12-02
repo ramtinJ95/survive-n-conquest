@@ -11,6 +11,7 @@ export const BUILDING_WORDS: Readonly<Record<Building, { readonly title: string;
   [Building.Tailor]: { title: "Tailor's hut", noun: "tailor's hut" },
   [Building.Farm]: { title: 'Farm', noun: 'farm' },
   [Building.Spearmaker]: { title: "Spearmaker's hut", noun: "spearmaker's hut" },
+  [Building.Palisade]: { title: 'Palisade', noun: 'palisade' },
 };
 
 /** What the interface calls each job, as a title, and its holders, one and many. */
