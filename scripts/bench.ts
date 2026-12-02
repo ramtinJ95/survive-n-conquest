@@ -119,6 +119,18 @@ const SPEARMAKERS = process.argv.includes('--no-spears') ? 0 : 1;
 const SPEARMAKER_FROM = 4;
 const FIELD = { width: 6, depth: 4, south: 3 };
 /**
+ * A square palisade ring this many tiles from the camp, ordered as four lines
+ * of the palisade tool after every building, so each building keeps its slot,
+ * and before the stockpile. The houses on the grid around the camp stand on
+ * its corners, and each tile that refuses a segment, as a house or a tree
+ * does, or one that would cut land off from the camp, is a gap. The settlers
+ * supply and build it as any site. `--no-palisade` orders none, for the
+ * settlement measured before it.
+ */
+const PALISADE_RING = process.argv.includes('--no-palisade') ? 0 : 8;
+/** The measured tick of the spring, winter, and harvest runs at which the player takes down the first finished segment of the ring, timed with its step. */
+const REMOVE_SEGMENT_AT = 5_000;
+/**
  * The winter run warms up to the midnight that opens day 10, the first day of
  * winter, and measures its three nights and the dawn of spring after them. Its
  * camp starts with food for every villager's meals of the year, so the
@@ -392,7 +404,20 @@ const fieldOf = (x: number, y: number) => ({ x0: x - FIELD.width / 2 + 1, y0: y 
 function setUp(
   size: number,
   population: Population,
-): { sim: Sim; sites: number; huts: number; barns: number; lodges: number; woodsheds: number; tailors: number; farms: number; fieldTiles: number; spearmakers: number } {
+): {
+  sim: Sim;
+  sites: number;
+  huts: number;
+  barns: number;
+  lodges: number;
+  woodsheds: number;
+  tailors: number;
+  farms: number;
+  fieldTiles: number;
+  spearmakers: number;
+  segments: number;
+  gaps: number;
+} {
   const map = generateMap(SEED, size);
   const camp = campTile(map);
   for (let tile = 0; tile < size * size; tile++) {
@@ -457,8 +482,28 @@ function setUp(
       }
     }
   }
+  let segments = 0;
+  let gaps = 0;
+  if (PALISADE_RING > 0) {
+    const cx = camp % size;
+    const cy = Math.floor(camp / size);
+    const r = PALISADE_RING;
+    const sides = [
+      [cx - r, cy - r, cx + r, cy - r],
+      [cx + r, cy - r + 1, cx + r, cy + r],
+      [cx + r - 1, cy + r, cx - r, cy + r],
+      [cx - r, cy + r - 1, cx - r, cy - r + 1],
+    ] as const;
+    for (const [x0, y0, x1, y1] of sides) {
+      const outcome = applyCommand(sim, { kind: 'palisade', x0, y0, x1, y1 })!;
+      const tiles = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) + 1;
+      const placed = outcome.ok ? outcome.tiles : 0;
+      segments += placed;
+      gaps += tiles - placed;
+    }
+  }
   applyCommand(sim, { kind: 'markArea', order: 'stockpile', area: { x0: 0, y0: 0, x1: size - 1, y1: size - 1 } });
-  return { sim, sites, huts, barns, lodges, woodsheds, tailors, farms: placedFarms.length, fieldTiles, spearmakers };
+  return { sim, sites, huts, barns, lodges, woodsheds, tailors, farms: placedFarms.length, fieldTiles, spearmakers, segments, gaps };
 }
 
 /** The straight-line length of each trip from a unit to where it goes, for the tasks of a kind taken in the measured ticks. */
@@ -483,17 +528,57 @@ function readingCost(sim: Sim): { median: number; max: number; of: Readiness } |
   return { median: quantile(times, 0.5), max: times[READING_CALLS - 1]!, of };
 }
 
+/** The segments of the ring standing after the last tick, the measured ticks in which one was finished and the largest of them, and the tick of the removal. */
+interface SegmentTimes {
+  standing: number;
+  /** The warm-up ticks in which a segment was finished, and the largest of them, each timed alone. */
+  readonly warmup: { readonly count: number; readonly worst: number };
+  finishes: number;
+  worstFinish: number;
+  removal: { tick: number; ms: number } | null;
+}
+
+/** The lowest slot of a finished palisade segment, or -1. */
+function firstSegment(sim: Sim): number {
+  const { sites } = sim.orders;
+  for (let slot = 0; slot < sites.used; slot++) if (sites.kind[slot] === Building.Palisade && sites.state[slot] === SiteState.Built) return slot;
+  return -1;
+}
+
+/** What the bench's palisade ring holds, what of it the settlers built, the largest ticks at a segment's finish and at a removal, and the site slots left. */
+function palisadeLine(sim: Sim, segments: number, gaps: number, builtBefore: number, times: SegmentTimes): string {
+  const used = Array.from(sim.orders.sites.state).filter((state) => state !== SiteState.Free).length;
+  const removal = times.removal ? `the removal of one at measured tick ${REMOVE_SEGMENT_AT}, with its step, ${times.removal.ms.toFixed(3)} ms` : 'no finished segment to remove';
+  return (
+    `  palisade segments: ${segments} placed in a square ring ${PALISADE_RING} tiles from the camp, with ${gaps} of its tiles left as gaps, ` +
+    `${builtBefore} built in the warm-up ticks, in ${times.warmup.count} of them, the largest ${times.warmup.count === 0 ? 'none' : `${times.warmup.worst.toFixed(3)} ms`}, ` +
+    `${times.finishes} in the measured ticks, the largest tick at a finish ${times.finishes === 0 ? 'none' : `${times.worstFinish.toFixed(3)} ms`}; ` +
+    `${removal}; ${times.standing} standing at the end; site slots in use at the end ${used} of ${MAX_SITES}, ${MAX_SITES - used} left`
+  );
+}
+
 function measure(size: number, run: string): boolean {
   const winter = run === 'winter';
   const harvest = run === 'harvest';
   const population = winter ? { ...LATER_YEARS, campFood: WINTER.campFood } : harvest ? { ...LATER_YEARS, campFood: HARVEST.campFood } : LATER_YEARS;
   const setupStart = performance.now();
-  const { sim, sites, huts, barns, lodges, woodsheds, tailors, farms, fieldTiles, spearmakers } = setUp(size, population);
+  const { sim, sites, huts, barns, lodges, woodsheds, tailors, farms, fieldTiles, spearmakers, segments, gaps } = setUp(size, population);
   for (let id = BENCHMARK_POPULATION.villagers; id < sim.villagers.count; id++) die(sim, id, Cause.OldAge);
   const setupMs = performance.now() - setupStart;
 
   const warmup = winter ? WINTER.warmupTicks : harvest ? HARVEST.warmupTicks : WARMUP_TICKS;
-  for (let tick = 0; tick < warmup; tick++) step(sim);
+  const warmupFinishes = { count: 0, worst: 0 };
+  for (let tick = 0; tick < warmup; tick++) {
+    const builtBefore = sim.tally.built;
+    const standing = built(sim, Building.Palisade);
+    const start = performance.now();
+    step(sim);
+    const ms = performance.now() - start;
+    if (sim.tally.built > builtBefore && built(sim, Building.Palisade) > standing) {
+      warmupFinishes.count++;
+      warmupFinishes.worst = Math.max(warmupFinishes.worst, ms);
+    }
+  }
   const monsterDraws = sum(sim.monsters.draws);
   const spentBefore = spentRock(sim.map);
   const tallyBefore = { ...sim.tally };
@@ -518,6 +603,8 @@ function measure(size: number, run: string): boolean {
   const clothingBefore = tailorClothing(sim);
   const clothedBefore = clothed(sim);
   const spearHutsBefore = built(sim, Building.Spearmaker);
+  const segmentsBefore = built(sim, Building.Palisade);
+  const segmentTimes: SegmentTimes = { standing: segmentsBefore, warmup: warmupFinishes, finishes: 0, worstFinish: 0, removal: null };
   const spearmakersBefore = holding(sim, Job.Spearmaker);
   const spearsBefore = spearsHeld(sim);
   const spearFull = new Uint8Array(MAX_SITES);
@@ -585,9 +672,18 @@ function measure(size: number, run: string): boolean {
     const started = sim.tally.startedWork;
     const ripened = sim.tally.ripened;
     const frosts = sim.tick === sim.fields.frostAt;
+    const builtBefore = sim.tally.built;
+    const removed = tick === REMOVE_SEGMENT_AT ? firstSegment(sim) : -1;
     const start = performance.now();
+    if (removed >= 0) applyCommand(sim, { kind: 'removeSegment', slot: removed });
     step(sim);
     samples[tick] = performance.now() - start;
+    if (removed >= 0) segmentTimes.removal = { tick: sim.tick - 1, ms: samples[tick]! };
+    if (sim.tally.built > builtBefore && built(sim, Building.Palisade) > segmentTimes.standing) {
+      segmentTimes.finishes++;
+      segmentTimes.worstFinish = Math.max(segmentTimes.worstFinish, samples[tick]!);
+    }
+    segmentTimes.standing = built(sim, Building.Palisade);
     if (frosts) {
       frost.at = sim.tick - 1;
       frost.ms = samples[tick]!;
@@ -801,6 +897,7 @@ function measure(size: number, run: string): boolean {
       `spearmakers ${spearmakersBefore} at the start and ${holding(sim, Job.Spearmaker)} at the end; spears in the measured ticks: ${spears} made, ${spearsHeld(sim)} in the huts at the end, ${spearsBefore} made in the warm-up ticks; ` +
       `huts that stopped at some measured tick: ${count(spearFull)} full, ${count(spearForLogs)} with no log in reach, ${count(spearForSites)} leaving the logs to the building sites, ${count(spearNotStocked)} with logs off every stockpile`,
   );
+  console.log(palisadeLine(sim, segments, gaps, segmentsBefore, segmentTimes));
   console.log(
     `  farm sites: ${farms} placed a quarter of a cell south of each barn, ${farmsBefore} built in the warm-up ticks, ` +
       `${built(sim, Building.Farm) - farmsBefore} in the measured ticks, ${farms - built(sim, Building.Farm)} unfinished at the end; ` +
@@ -894,11 +991,12 @@ function measureNight(): boolean {
   const { size } = NIGHT;
   const population: Population = { ...LATER_YEARS, monsters: 0, campFood: WINTER.campFood, strayNight: { day: NIGHT.day, strays: NIGHT.strays } };
   const setupStart = performance.now();
-  const { sim } = setUp(size, population);
+  const { sim, segments, gaps } = setUp(size, population);
   for (let id = BENCHMARK_POPULATION.villagers; id < sim.villagers.count; id++) die(sim, id, Cause.OldAge);
   const setupMs = performance.now() - setupStart;
   for (let tick = 0; tick < NIGHT_WARMUP; tick++) step(sim);
   if (!isNight(sim.tick) || isNight(sim.tick - 1)) throw new Error(`the night run's warm-up ends at tick ${sim.tick}, not at a dusk`);
+  const segmentsAtDusk = built(sim, Building.Palisade);
   const clearTiles = strayTiles(sim, true);
   const ringTiles = strayTiles(sim, false);
   const living = sim.living;
@@ -991,6 +1089,9 @@ function measureNight(): boolean {
   const ms = (value: number) => `${value.toFixed(3)} ms`;
   console.log(`\nmap ${size}x${size}, night run: ${NIGHT_WARMUP} warm-up ticks to the dusk of day ${NIGHT.day + 1}, the first winter day, then ${measured} measured ticks to ${NIGHT.afterDawn} after the dawn`);
   console.log(`  median ${ms(quantile(sorted, 0.5))}, p99 ${ms(p99)}, max ${ms(sorted[sorted.length - 1]!)}`);
+  console.log(
+    `  palisade segments: ${segments} placed in a square ring ${PALISADE_RING} tiles from the camp, with ${gaps} of its tiles left as gaps, ${segmentsAtDusk} standing at the dusk and ${built(sim, Building.Palisade)} at the end`,
+  );
   console.log(`  the dusk the shamblers come out at, tick ${dusk}: its own tick ${ms(at(dusk))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(0))}`);
   console.log(
     `  the bell at the alarm, before the step of tick ${bell}: the call ${ms(bellCallMs)}, with its step ${ms(at(bell))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(bell - dusk))}; ` +
