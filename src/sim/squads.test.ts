@@ -388,6 +388,26 @@ describe('a posted squad', () => {
   });
 });
 
+describe('a squad posted at a gate', () => {
+  it('leaves the gate’s tile when the player closes it, so it shuts, and goes back to it when it opens', () => {
+    const sim = settlement(couples(2));
+    const cx = sim.camp % SIZE;
+    const cy = Math.floor(sim.camp / SIZE);
+    gatedRing(sim, cx, cy);
+    const gateTile = at(sim.map, cx, cy - 5);
+    const closed = (on: boolean) => applyCommand(sim, { kind: 'setSwitch', slot: sim.orders.siteOf[gateTile]!, switch: SiteSwitch.Closed, on });
+    bell(sim);
+    post(sim, 0, cx, cy - 5);
+    expect(tilesOf(sim, 0)[0]).toEqual([cx, cy - 5]);
+    runUntil(sim, () => sim.villagers.state[0] === VillagerState.Standing && onCenterOf(sim, 0, cx, cy - 5), TICKS_PER_DAY / 4);
+    closed(true);
+    runUntil(sim, () => sim.map.kinds[gateTile] !== TileKind.Gate, 50);
+    expect([tilesOf(sim, 0)[0], sim.squads.holder[gateTile]]).toEqual([[cx, cy - 5], 0]);
+    closed(false);
+    runUntil(sim, () => sim.villagers.state[0] === VillagerState.Standing && onCenterOf(sim, 0, cx, cy - 5), TICKS_PER_DAY / 4);
+  });
+});
+
 describe('a posted squad’s ground', () => {
   /** One man posted on open ground at (cx, cy - 8) and standing on his tile there. */
   function posted() {

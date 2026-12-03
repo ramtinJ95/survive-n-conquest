@@ -1,7 +1,7 @@
 import { blowReaches, onTheHunt, villagerBlow } from './combat';
 import { CELL } from './grid';
 import { DIRECTIONS, stepLength, stepTo, walkable } from './map';
-import { type Orders, SiteSwitch, switchedOn } from './orders';
+import { type Orders, SiteSwitch, switchedOn, wantsOpen } from './orders';
 import type { Sim } from './sim';
 import { NO_TASK, VillagerState } from './villagerState';
 
@@ -539,13 +539,19 @@ export function unpostSquad(sim: Sim, row: number): PostOutcome | undefined {
   return { ok: true, order: 'post', post: PostKind.None, tiles: 0 };
 }
 
-/** The tile of a levied man's line, while his squad is posted and the tile has a walk to the camp, or -1. */
+/**
+ * The tile of a levied man's line, while his squad is posted, the tile has a
+ * walk to the camp, and it is no gate the player wants shut, or -1. A man
+ * whose tile is a closing gate leaves it so that it can shut, and his tile
+ * stays his for when it opens again.
+ */
 export function postTileOf(sim: Sim, id: number): number {
-  const { squads, villagers } = sim;
+  const { squads, villagers, orders } = sim;
   const row = villagers.squad[id]!;
   if (row < 0 || squads.post[row] === PostKind.None) return -1;
   const tile = squads.tiles[row * SQUAD_MEN + villagers.place[id]!]!;
-  return tile >= 0 && sim.flow.next[tile] !== -1 ? tile : -1;
+  if (tile < 0 || sim.flow.next[tile] === -1) return -1;
+  return sim.segments[tile] === 1 && !wantsOpen(orders, orders.siteOf[tile]!) ? -1 : tile;
 }
 
 const HALF_BOX = GROUND_BOX / 2;
