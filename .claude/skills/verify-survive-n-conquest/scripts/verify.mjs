@@ -11950,13 +11950,16 @@ const SQUAD_MAN = 'Ulvar';
  * and the pan from `RING_VIEW`'s look-at point to this one's, which `squadPan` finds with `aim.ts`.
  */
 const SQUAD_VIEW = { wheel: -1000, turn: { x: 660, y: 0 }, pan: { x: 17, y: 54 } };
-/** The segment of the north side the player takes down to open a gap. */
-const GAP_SEGMENT = [127, 123];
+/**
+ * The segment of the south side the player takes down to open a gap. `SQUAD_VIEW` looks south, so the stakes of the
+ * north side hide the tiles just inside it, and those of the west and east sides hide each other from the picker.
+ */
+const GAP_SEGMENT = [125, 131];
 const SQUAD_LINES = {
   section: { tile: [124, 127], status: 'Posted at a section of the palisade.', post: 'A section of the palisade' },
   corner: { tile: [130, 130], status: 'Posted at a section of the palisade.', post: 'A section of the palisade' },
-  gap: { tile: [127, 124], status: 'Posted at the gap.', post: 'A gap' },
-  ground: { tile: [127, 121], status: 'Posted on open ground.', post: 'Open ground' },
+  gap: { tile: [125, 130], status: 'Posted at the gap.', post: 'A gap' },
+  ground: { tile: [125, 133], status: 'Posted on open ground.', post: 'Open ground' },
 };
 const SQUADS_STOPS = {
   built: { day: 4, time: '16:00', gate: SQUAD_GATE, palisade: [...LAST_TILE, ...LAST_TILE], pick: [SQUAD_GATE] },
@@ -12336,11 +12339,11 @@ SCENARIOS.squads = async (session) => {
   await lineMarks(page, at.atGap, 'squads-10-line-at-a-gap', `at ${at.atGap.minute}`);
   const toGround = await postLine(at.atGap, SQUAD_LINES.ground);
   await reachStop(page, 'atGround');
-  await lineHeld(page, at.atGround, SQUAD_LINES.ground.post, `at ${at.atGround.minute}, on open ground north of the gap,`);
+  await lineHeld(page, at.atGround, SQUAD_LINES.ground.post, `at ${at.atGround.minute}, on open ground south of the gap,`);
   await lineMarks(page, at.atGround, 'squads-11-line-on-open-ground', `at ${at.atGround.minute}`);
   const corner = lineOf(at.atCorner);
   session.check(
-    'on day 8 a click on one of its men selects the squad, each right-click posts it as its status line says, and src/sim lays the lines: along the west side, round the south east corner, through the gap the Remove button opens, and across the way north on open ground',
+    'on day 8 a click on one of its men selects the squad, each right-click posts it as its status line says, and src/sim lays the lines: along the west side, round the south east corner, through the gap the Remove button opens, and across the way south on open ground',
     [toSection, toCorner, toGap, toGround].every(({ selected, after }) => selected && after?.rows?.Doing === SQUAD_PANEL.walking) &&
       [[toSection, 'section'], [toCorner, 'corner'], [toGap, 'gap'], [toGround, 'ground']].every(([{ line }, name]) => line === SQUAD_LINES[name].status) &&
       lineOf(at.atSection).every(([x]) => x === 124) && corner.some(([x, y]) => x === 130 && y < 130) && corner.some(([x, y]) => y === 130 && x < 130) && removed &&
