@@ -11385,9 +11385,9 @@ SCENARIOS.breaking = async (session) => {
     const change = boxChange(standingShot, fallenShot, CLIP.width, { x: rail(segment).x - SEGMENT_HALF, y: rail(segment).y - SEGMENT_HALF, width: 2 * SEGMENT_HALF, height: 2 * SEGMENT_HALF });
     const left = markPixels(fallenShot, CLIP.width, rail(segment));
     session.check(
-      `at ${at.fallen.minute} the segment (${segment}) is gone from the picture with its mark, and the Stockpiles panel counts one segment fewer`,
-      at.standing.site.health === 2 && at.fallen.site.state === 'Free' && counted === 29 && change > SEGMENT_CHANGE && lastBlow >= DAMAGE_LEAST && left === 0,
-      `health ${at.standing.site.health} at ${at.standing.minute}; mean difference ${change.toFixed(1)} over the ${2 * SEGMENT_HALF} px box, needs more than ${SEGMENT_CHANGE}; damage-red ${lastBlow} before and ${left} after; Palisade segments ${counted}`,
+      `at ${at.fallen.minute} the segment (${segment}) is gone from the picture with its mark, the Stockpiles panel counts one segment fewer, and its slot is a site again`,
+      at.standing.site.health === 2 && at.fallen.site.state === 'Site' && counted === 29 && change > SEGMENT_CHANGE && lastBlow >= DAMAGE_LEAST && left === 0,
+      `health ${at.standing.site.health} at ${at.standing.minute}, its slot ${at.fallen.site.state} at ${at.fallen.minute}; mean difference ${change.toFixed(1)} over the ${2 * SEGMENT_HALF} px box, needs more than ${SEGMENT_CHANGE}; damage-red ${lastBlow} before and ${left} after; Palisade segments ${counted}`,
     );
   }
 
