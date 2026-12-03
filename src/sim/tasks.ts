@@ -47,8 +47,8 @@ export interface TaskKind {
   work(sim: Sim, id: number): boolean;
   /** Ends the villager's hold on its task and frees what the task reserved. */
   release(sim: Sim, id: number): void;
-  /** Brings the tasks on a tile up to date after its order, or the walks to it or beside it, changed. */
-  refresh(sim: Sim, tile: number): void;
+  /** Brings the tasks on a tile up to date after its order, or the walks to it or beside it, changed. A kind whose tasks belong to no tile has none. */
+  refresh?(sim: Sim, tile: number): void;
   /** Opens again every task set aside as out of reach. */
   reopen(sim: Sim): void;
 }
@@ -59,6 +59,16 @@ export interface TaskKind {
  * puts it, since every reader finds a kind's column value by its place here.
  */
 export const TASK_KINDS: readonly TaskKind[] = [EATING, STOCKING, WEARING, BUILDING, REPAIRING, SUPPLYING, CARRYING, GATHERING, FORAGING, FETCHING_KILL, HUNTING, WORKSHOP, SOWING, FETCHING_CROP, CUTTING, ARMING];
+
+/** Scratch for `refreshAroundAll`: the batch in which each tile was last brought up to date, counted in `batches`. Not part of the simulation's state. */
+export interface RefreshMarks {
+  readonly batch: Uint32Array;
+  batches: number;
+}
+
+export function createRefreshMarks(tiles: number): RefreshMarks {
+  return { batch: new Uint32Array(tiles), batches: 0 };
+}
 
 /** The task column value of a levied man's walk to fetch a spear, which the bell gives and no idle villager takes. */
 export const ARMING_TASK = TASK_KINDS.indexOf(ARMING) + 1;
@@ -110,6 +120,7 @@ export function endTask(sim: Sim, id: number): void {
 export function refreshTasks(sim: Sim, area: TileArea, margin = 0): void {
   const { size } = sim.map;
   const { x0, y0, x1, y1 } = clip(sim.map, area);
+  readRefreshes();
   for (let y = Math.max(y0 - margin, 0); y <= Math.min(y1 + margin, size - 1); y++) {
     for (let x = Math.max(x0 - margin, 0); x <= Math.min(x1 + margin, size - 1); x++) {
       refreshTile(sim, y * size + x);
@@ -122,19 +133,54 @@ export function reopenTasks(sim: Sim): void {
   for (let kind = 0; kind < TASK_KINDS.length; kind++) TASK_KINDS[kind]!.reopen(sim);
 }
 
-function refreshTile(sim: Sim, tile: number): void {
-  for (let kind = 0; kind < TASK_KINDS.length; kind++) TASK_KINDS[kind]!.refresh(sim, tile);
+/**
+ * The refreshes a batch of tiles runs on each tile, read from the kinds as the
+ * batch starts: each kind's in kind order, and once where a kind shares the
+ * refresh of the kind before it, as carrying shares supplying's, since a
+ * refresh reads the tile's state and sets the tile's place in its tasks.
+ * Reading them once a batch keeps the call per tile off the kinds' objects.
+ */
+const refreshes: ((sim: Sim, tile: number) => void)[] = [];
+let refreshCount = 0;
+
+function readRefreshes(): void {
+  let last: TaskKind['refresh'];
+  refreshCount = 0;
+  for (let kind = 0; kind < TASK_KINDS.length; kind++) {
+    const refresh = TASK_KINDS[kind]!.refresh;
+    if (refresh === undefined || refresh === last) continue;
+    last = refresh;
+    refreshes[refreshCount++] = refresh;
+  }
 }
 
-/** A villager works a task from its tile or from a tile beside it, so a change of reach on a tile reaches the tasks beside it too. */
-function refreshAround(sim: Sim, tile: number): void {
+/** Brings every kind's tasks on a tile up to date, by the refreshes `readRefreshes` read. */
+function refreshTile(sim: Sim, tile: number): void {
+  for (let at = 0; at < refreshCount; at++) refreshes[at]!(sim, tile);
+}
+
+/**
+ * Brings the tasks up to date on `count` tiles of `tiles` and on the tiles
+ * beside each, since a villager works a task from its tile or from a tile
+ * beside it. Each tile is brought up to date once, however many of the tiles
+ * lie beside it, so a closed gate that cuts off the land outside a ring costs
+ * one pass over that land.
+ */
+function refreshAroundAll(sim: Sim, tiles: Int32Array, count: number): void {
   const { size } = sim.map;
-  const x = tile % size;
-  const y = (tile - x) / size;
-  refreshTile(sim, tile);
-  for (let side = 0; side < 4; side++) {
-    const neighbor = sideOf(size, x, y, side);
-    if (neighbor >= 0) refreshTile(sim, neighbor);
+  const marks = sim.refreshMarks;
+  const batch = ++marks.batches;
+  readRefreshes();
+  for (let i = 0; i < count; i++) {
+    const tile = tiles[i]!;
+    const x = tile % size;
+    const y = (tile - x) / size;
+    for (let side = -1; side < 4; side++) {
+      const near = side < 0 ? tile : sideOf(size, x, y, side);
+      if (near < 0 || marks.batch[near] === batch) continue;
+      marks.batch[near] = batch;
+      refreshTile(sim, near);
+    }
   }
 }
 
@@ -144,7 +190,7 @@ function refreshAround(sim: Sim, tile: number): void {
  */
 export function reachTasks(sim: Sim): void {
   const { flow } = sim;
-  for (let i = 0; i < flow.gainedCount; i++) refreshAround(sim, flow.gained[i]!);
+  refreshAroundAll(sim, flow.gained, flow.gainedCount);
   flow.gainedCount = 0;
   reopenTasks(sim);
 }
@@ -152,6 +198,6 @@ export function reachTasks(sim: Sim): void {
 /** Brings the tasks up to date after tiles lost their walk to the camp, as under a finished house and on the land it cut off. */
 export function loseTasks(sim: Sim): void {
   const { flow } = sim;
-  for (let i = 0; i < flow.lostCount; i++) refreshAround(sim, flow.lost[i]!);
+  refreshAroundAll(sim, flow.lost, flow.lostCount);
   flow.lostCount = 0;
 }

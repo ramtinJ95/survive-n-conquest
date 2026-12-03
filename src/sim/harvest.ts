@@ -130,7 +130,7 @@ const nothing = () => {};
  * before it cuts another tile. The reservations, the hold, and the dusk rule
  * are carrying's.
  */
-export const FETCHING_CROP: TaskKind = { job: Job.Farmer, take: fetchCrop, holds: CARRYING.holds, work: carryIn, release: CARRYING.release, refresh: nothing, reopen: nothing };
+export const FETCHING_CROP: TaskKind = { job: Job.Farmer, take: fetchCrop, holds: CARRYING.holds, work: carryIn, release: CARRYING.release, reopen: nothing };
 
 /** Cutting the ripe field tiles in a farm's reach, the work of a farmer. The field's state on a cancel is sowing's to keep. */
-export const CUTTING: TaskKind = { job: Job.Farmer, take, holds, work, release, refresh: nothing, reopen: nothing };
+export const CUTTING: TaskKind = { job: Job.Farmer, take, holds, work, release, reopen: nothing };

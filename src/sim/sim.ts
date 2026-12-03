@@ -25,7 +25,7 @@ import { MAX_SITES, type OrderCommand, type OrderOutcome, type Orders, type Site
 import { type PathSearch, createPathSearch } from './paths';
 import { type Repairs, createRepairs } from './repairing';
 import { CAMP_FOOD, type Stores, createStores } from './stores';
-import { reachTasks, refreshTasks, reopenTasks } from './tasks';
+import { type RefreshMarks, createRefreshMarks, reachTasks, refreshTasks, reopenTasks } from './tasks';
 import { Sex, freeName } from './names';
 import { type LostLand, type TileChanges, createLostLand, createTileChanges } from './tileChanges';
 import { type Villagers, addVillager, createVillagers, moveVillagers, settleShutGates, startingNames, stopFallenTasks } from './villagers';
@@ -295,6 +295,7 @@ export interface Sim {
   readonly putDownSearch: PutDownSearch;
   readonly pathSearch: PathSearch;
   readonly lostLand: LostLand;
+  readonly refreshMarks: RefreshMarks;
   /** Scratch for `fillPlaces`: the workers it counts at each site slot. Not part of the simulation's state. */
   readonly workers: Uint8Array;
   readonly tally: Tally;
@@ -400,6 +401,7 @@ export function createSim(source: TileMap, population: Population): Sim {
     putDownSearch: createPutDownSearch(map.size * map.size),
     pathSearch: createPathSearch(map.size * map.size),
     lostLand: createLostLand(map.size * map.size),
+    refreshMarks: createRefreshMarks(map.size * map.size),
     workers: new Uint8Array(MAX_SITES),
     tally: {
       felled: 0, quarried: 0, stocked: 0, delivered: 0, built: 0, meals: 0, missed: 0, carriedHome: 0, died: 0,

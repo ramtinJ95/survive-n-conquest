@@ -260,4 +260,4 @@ function release(sim: Sim, id: number): void {
 const nothing = () => {};
 
 /** Carrying one unit of food or firewood into the villager's home, or into the camp, the most urgent kind of task. */
-export const STOCKING: TaskKind = { job: ANYONE, take, holds, work, release, refresh: nothing, reopen: nothing };
+export const STOCKING: TaskKind = { job: ANYONE, take, holds, work, release, reopen: nothing };

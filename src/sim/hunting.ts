@@ -257,7 +257,7 @@ const nothing = () => {};
  * room, 1 unit at a time. The reservations, the hold, and the dusk rule are
  * carrying's: a unit in the hunter's hands at dusk is put down where it stands.
  */
-export const FETCHING_KILL: TaskKind = { job: Job.Hunter, take: fetchKill, holds: CARRYING.holds, work: carryIn, release: CARRYING.release, refresh: nothing, reopen: nothing };
+export const FETCHING_KILL: TaskKind = { job: Job.Hunter, take: fetchKill, holds: CARRYING.holds, work: carryIn, release: CARRYING.release, reopen: nothing };
 
 /** Stalking a deer in the lodge's reach, aiming, and shooting it, the work of a hunter. */
-export const HUNTING: TaskKind = { job: Job.Hunter, take, follow, holds, work, release, refresh: nothing, reopen: nothing };
+export const HUNTING: TaskKind = { job: Job.Hunter, take, follow, holds, work, release, reopen: nothing };

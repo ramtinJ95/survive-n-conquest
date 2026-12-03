@@ -183,4 +183,4 @@ function release(sim: Sim, id: number): void {
 const nothing = () => {};
 
 /** Picking food in the forest around a forager's hut and carrying it to the nearest common store with room, the work of a forager. */
-export const FORAGING: TaskKind = { job: Job.Forager, take, holds, work, release, refresh: nothing, reopen: nothing };
+export const FORAGING: TaskKind = { job: Job.Forager, take, holds, work, release, reopen: nothing };

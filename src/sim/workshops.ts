@@ -276,4 +276,4 @@ const nothing = () => {};
  * working each batch there, the work of a woodcutter and of every worker at a
  * workshop. A villager without a place at a finished workshop never takes it.
  */
-export const WORKSHOP: TaskKind = { job: ANYONE, take, holds, work, release, refresh: nothing, reopen: nothing };
+export const WORKSHOP: TaskKind = { job: ANYONE, take, holds, work, release, reopen: nothing };
