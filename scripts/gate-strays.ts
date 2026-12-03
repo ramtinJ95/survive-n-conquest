@@ -8,31 +8,17 @@
 // and the tick it started, how long from its coming out to that blow, how its night ended (the segment fell and it
 // walked in, or it stood at dawn and daylight killed it), and the ticks from its first blow to the fall. No house
 // stands, so the settlers sleep at the camp and freeze on the winter nights from day 10: the script measures the strays.
-import { finishBuilding } from '../src/sim/building';
-import { Good, STACK_LIMIT, refreshStack } from '../src/sim/goods';
-import { Building } from '../src/sim/buildings';
-import { MINUTES_PER_DAY, OPENING_MINUTE, TICKS_PER_DAY, dateAt } from '../src/sim/calendar';
+import { MINUTES_PER_DAY, OPENING_MINUTE, TICKS_PER_DAY } from '../src/sim/calendar';
 import { isDawn, isNight } from '../src/sim/daylight';
-import { generateMap } from '../src/sim/mapgen';
 import { MonsterState, campSide, nextTileIn } from '../src/sim/monsters';
-import { SiteState, SiteSwitch } from '../src/sim/orders';
-import { SETTLERS, type Sim, applyCommand, createSim, step } from '../src/sim/sim';
+import { SiteState } from '../src/sim/orders';
+import { step } from '../src/sim/sim';
 import { Cause } from '../src/sim/villagerState';
 import { SIDE_WORDS } from '../src/ui/news';
+import { RING, SEED, SIZE, clock, ringed, xy } from './gate-ring';
 
-const SEED = 7;
-const SIZE = 256;
-const RING = 10;
 const NIGHTS = Number(process.argv[2] ?? 6);
 const LAST_DAY = 60;
-const LOGS = 20;
-const FIREWOOD = 60;
-
-const xy = (tile: number) => `(${tile % SIZE}, ${Math.floor(tile / SIZE)})`;
-const clock = (tick: number) => {
-  const { day, minuteOfDay } = dateAt(tick);
-  return `day ${day} ${String(Math.floor(minuteOfDay / 60)).padStart(2, '0')}:${String(minuteOfDay % 60).padStart(2, '0')}`;
-};
 
 interface Stray {
   readonly row: number;
@@ -45,58 +31,6 @@ interface Stray {
   walkedIn: boolean;
   end: number;
   ended: string;
-}
-
-function ringed(): { sim: Sim; gate: number; segments: number; gaps: number } {
-  const map = generateMap(SEED, SIZE);
-  const sim0 = createSim(generateMap(SEED, SIZE), { ...SETTLERS, campFood: 4000 });
-  const cx = sim0.camp % SIZE;
-  const cy = Math.floor(sim0.camp / SIZE);
-  for (let y = cy - RING; y <= cy + RING; y++) {
-    for (let x = cx - RING; x <= cx + RING; x++) if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) === RING) map.trees[y * SIZE + x] = 0;
-  }
-  const sim = createSim(map, { ...SETTLERS, campFood: 4000 });
-  const [x0, y0, x1, y1] = [cx - RING, cy - RING, cx + RING, cy + RING];
-  const lines = [
-    [x0, y0, x1, y0],
-    [x1, y0 + 1, x1, y1],
-    [x1 - 1, y1, x0, y1],
-    [x0, y1 - 1, x0, cy],
-    [x0, cy - 1, x0, y0 + 2],
-  ] as const;
-  let segments = 0;
-  let tiles = 0;
-  const finishAll = () => {
-    for (let slot = 0; slot < sim.orders.sites.used; slot++) {
-      if (sim.orders.sites.kind[slot] === Building.Palisade && sim.orders.sites.state[slot] === SiteState.Site) finishBuilding(sim, slot);
-    }
-  };
-  for (const [ax, ay, bx, by] of lines) {
-    const outcome = applyCommand(sim, { kind: 'palisade', x0: ax, y0: ay, x1: bx, y1: by })!;
-    tiles += Math.max(Math.abs(bx - ax), Math.abs(by - ay)) + 1;
-    if (outcome.ok) segments += outcome.tiles;
-    finishAll();
-  }
-  const gate = sim.orders.siteOf[cy * SIZE + x0]!;
-  applyCommand(sim, { kind: 'setSwitch', slot: gate, switch: SiteSwitch.Gate, on: true });
-  const last = applyCommand(sim, { kind: 'palisade', x0, y0: y0 + 1, x1: x0, y1: y0 + 1 })!;
-  tiles += 1;
-  if (last.ok) segments += last.tiles;
-  finishAll();
-  applyCommand(sim, { kind: 'setSwitch', slot: gate, switch: SiteSwitch.Closed, on: true });
-  let tile = (cy + 4) * SIZE + cx - 4;
-  for (const [good, units] of [
-    [Good.Log, LOGS],
-    [Good.Firewood, FIREWOOD],
-  ] as const) {
-    for (let left = units; left > 0; tile++) {
-      sim.map.stackGood[tile] = good;
-      sim.map.stackSize[tile] = Math.min(left, STACK_LIMIT);
-      left -= STACK_LIMIT;
-      refreshStack(sim, tile);
-    }
-  }
-  return { sim, gate, segments, gaps: tiles - segments };
 }
 
 const { sim, gate, segments, gaps } = ringed();
