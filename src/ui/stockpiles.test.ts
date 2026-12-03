@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Building } from '../sim/buildings';
 import { Good } from '../sim/goods';
-import { MAX_SITES, SiteState, applyOrder, createOrders } from '../sim/orders';
+import { MAX_SITES, SiteState, SiteSwitch, applyOrder, createOrders, setSiteSwitch } from '../sim/orders';
 import { CAMP_STORE, STORES, StoreKind } from '../sim/stores';
 import { at, mapFrom } from '../sim/testMaps';
 import { VillagerState } from '../sim/villagerState';
-import { storeTotals, jobCounts, segmentCount, stockpileTotals, workshopTotal } from './stockpiles';
+import { storeTotals, jobCounts, palisadeCounts, stockpileTotals, workshopTotal } from './stockpiles';
 
 const ROWS = Array.from({ length: 12 }, () => '.'.repeat(12));
 
@@ -125,15 +125,29 @@ describe('workshopTotal', () => {
   });
 });
 
-describe('segmentCount', () => {
+describe('palisadeCounts', () => {
   it('counts the finished palisade segments, and neither their sites nor other buildings', () => {
     const map = mapFrom(ROWS);
     const orders = createOrders(map);
     expect(applyOrder(map, orders, { kind: 'palisade', x0: 0, y0: 2, x1: 4, y1: 2 })).toMatchObject({ ok: true, tiles: 5 });
     applyOrder(map, orders, { kind: 'place', building: Building.Hut, x: 8, y: 8 });
-    expect(segmentCount(orders)).toBe(0);
+    expect(palisadeCounts(orders)).toEqual({ segments: 0, gates: 0 });
     for (const x of [0, 2, 3]) orders.sites.state[orders.siteOf[at(map, x, 2)]!] = SiteState.Built;
     orders.sites.state[orders.siteOf[at(map, 8, 8)]!] = SiteState.Built;
-    expect(segmentCount(orders)).toBe(3);
+    expect(palisadeCounts(orders)).toEqual({ segments: 3, gates: 0 });
+  });
+
+  it('counts a finished segment whose Gate switch is on as a gate and still as a segment, open or closed, and a site with the switch as neither', () => {
+    const map = mapFrom(ROWS);
+    const orders = createOrders(map);
+    expect(applyOrder(map, orders, { kind: 'palisade', x0: 0, y0: 2, x1: 4, y1: 2 })).toMatchObject({ ok: true, tiles: 5 });
+    const slot = (x: number) => orders.siteOf[at(map, x, 2)]!;
+    for (const x of [0, 1, 2]) orders.sites.state[slot(x)] = SiteState.Built;
+    setSiteSwitch(orders, slot(0), SiteSwitch.Gate, true);
+    setSiteSwitch(orders, slot(1), SiteSwitch.Gate, true);
+    setSiteSwitch(orders, slot(1), SiteSwitch.Closed, true);
+    setSiteSwitch(orders, slot(2), SiteSwitch.Closed, true);
+    setSiteSwitch(orders, slot(3), SiteSwitch.Gate, true);
+    expect(palisadeCounts(orders)).toEqual({ segments: 3, gates: 2 });
   });
 });
