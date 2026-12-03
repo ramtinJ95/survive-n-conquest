@@ -1,0 +1,334 @@
+import { describe, expect, it } from 'vitest';
+import { finishBuilding } from './building';
+import { Building } from './buildings';
+import { TICKS_PER_DAY, firstTickOf, seasonAt } from './calendar';
+import { aim } from './combat';
+import { dawnTick, isDawn } from './daylight';
+import { type FlowField, createFlowField } from './flowField';
+import { gridVillagers } from './grid';
+import { DIRECTIONS, TileKind, type TileMap, copyMap, stepLength, stepTo, tileAt } from './map';
+import { MonsterState, SHAMBLER_HEALTH, nextTileIn } from './monsters';
+import { type OrderCommand, SiteState, SiteSwitch, siteRefusal } from './orders';
+import { createPathSearch, findPath } from './paths';
+import { NO_STRAYS, type Population, type Sim, applyCommand, createSim, step } from './sim';
+import { at, mapFrom } from './testMaps';
+
+const ALONE: Population = { villagers: 0, monsters: 0, animals: false, strayNight: NO_STRAYS };
+const grass = (size: number) => Array.from({ length: size }, () => '.'.repeat(size));
+const palisade = (x0: number, y0: number, x1 = x0, y1 = y0): OrderCommand => ({ kind: 'palisade', x0, y0, x1, y1 });
+const slotAt = (sim: Sim, x: number, y: number) => sim.orders.siteOf[at(sim.map, x, y)]!;
+const duskOf = (day: number) => firstTickOf(day) + TICKS_PER_DAY - dawnTick(seasonAt(firstTickOf(day)));
+const turn = (sim: Sim, x: number, y: number, which: SiteSwitch, on: boolean) => applyCommand(sim, { kind: 'setSwitch', slot: slotAt(sim, x, y), switch: which, on });
+
+/** Orders a palisade line and finishes every segment it placed by the same path a builder's last tick takes. */
+function standing(sim: Sim, command: OrderCommand) {
+  const outcome = applyCommand(sim, command)!;
+  for (let slot = 0; slot < sim.orders.sites.used; slot++) {
+    if (sim.orders.sites.kind[slot] === Building.Palisade && sim.orders.sites.state[slot] === SiteState.Site) finishBuilding(sim, slot);
+  }
+  return outcome;
+}
+
+/**
+ * A square ring of segments 5 tiles round the camp of an open map, closed by
+ * the player as a player can: three sides and most of the fourth, then a gate
+ * in the north side, then the last segment, on (x0, y0 + 1), which the divide
+ * test takes because the gate is open.
+ */
+function gatedRing(sim: Sim) {
+  const { size } = sim.map;
+  const cx = sim.camp % size;
+  const cy = Math.floor(sim.camp / size);
+  const [x0, y0, x1, y1] = [cx - 5, cy - 5, cx + 5, cy + 5];
+  standing(sim, palisade(x0, y0, x1, y0));
+  standing(sim, palisade(x1, y0 + 1, x1, y1));
+  standing(sim, palisade(x1 - 1, y1, x0, y1));
+  standing(sim, palisade(x0, y1 - 1, x0, y0 + 2));
+  turn(sim, cx, y0, SiteSwitch.Gate, true);
+  expect(standing(sim, palisade(x0, y0 + 1))).toMatchObject({ ok: true, tiles: 1 });
+  return { cx, cy, x0, y0, x1, y1, gate: at(sim.map, cx, y0) };
+}
+
+/** Puts a stray out on a tile, as `comeOut` puts one out at dusk. */
+function strayOn(sim: Sim, x: number, y: number): number {
+  const { monsters } = sim;
+  const tile = at(sim.map, x, y);
+  monsters.state[0] = MonsterState.Walking;
+  monsters.x[0] = x + 0.5;
+  monsters.y[0] = y + 0.5;
+  monsters.health[0] = SHAMBLER_HEALTH;
+  monsters.home[0] = tile;
+  monsters.target[0] = -1;
+  monsters.trail[0] = tile;
+  monsters.trailLength[0] = 1;
+  monsters.used = Math.max(monsters.used, 1);
+  return 0;
+}
+
+/** The tiles of a flow field whose next tile is not one step on, at the step's length less in walk. */
+function offSteps(map: TileMap, flow: FlowField): number[] {
+  const { size } = map;
+  return Array.from(flow.next.keys()).filter((tile) => {
+    const to = flow.next[tile]!;
+    if (to === -1 || tile === flow.goal) return false;
+    for (let d = 0; d < DIRECTIONS; d++) {
+      if (stepTo(map, tile % size, Math.floor(tile / size), d) === to) return Math.abs(flow.walk[tile]! - flow.walk[to]! - stepLength(d)) > 1e-9;
+    }
+    return true;
+  });
+}
+
+/** The settlers' field matches one built fresh on a copy of the map, and the route planner finds what that field finds. */
+function settlersMatchFresh(sim: Sim, pairs: readonly (readonly [number, number])[]) {
+  const map = copyMap(sim.map);
+  const fresh = createFlowField(map, sim.camp);
+  expect(Array.from(sim.flow.walk)).toEqual(Array.from(fresh.walk));
+  expect(offSteps(sim.map, sim.flow)).toEqual([]);
+  const search = createPathSearch(map.size * map.size);
+  for (const [from, to] of pairs) {
+    const exact = createFlowField(map, to);
+    const found = findPath(sim.map, sim.flow, search, from, to);
+    let length = 0;
+    for (let tile = to; found && search.parent[tile] !== -1; tile = search.parent[tile]!) length += Math.hypot((tile % map.size) - (search.parent[tile]! % map.size), Math.floor(tile / map.size) - Math.floor(search.parent[tile]! / map.size));
+    expect([from, to, found, found ? Math.abs(length - exact.walk[from]!) < 1e-9 : exact.walk[from]]).toEqual([from, to, exact.walk[from] !== Infinity, found ? true : Infinity]);
+  }
+}
+
+const monsterField = (sim: Sim) => [Array.from(sim.monsterFlow.walk), Array.from(sim.monsterFlow.next)];
+
+describe('a gate', () => {
+  it('is a segment the player switches to a gate, open when it is made, and its tile opens to settlers alone', () => {
+    const sim = createSim(mapFrom(grass(32)), ALONE);
+    standing(sim, palisade(4, 10, 27, 10));
+    const tile = at(sim.map, 12, 10);
+    const monsters = monsterField(sim);
+    expect(sim.flow.next[tile]).toBe(-1);
+    turn(sim, 12, 10, SiteSwitch.Gate, true);
+    expect(sim.orders.sites.switches[slotAt(sim, 12, 10)]).toBe(SiteSwitch.Gate);
+    expect([sim.map.kinds[tile], sim.segments[tile], sim.gates.open]).toEqual([TileKind.Gate, 1, 1]);
+    expect(sim.flow.next[tile]).not.toBe(-1);
+    expect(monsterField(sim)).toEqual(monsters);
+  });
+
+  it('at the end of a wall or in a diagonal line opens no corner past it to the monsters, and its own tile only to settlers', () => {
+    for (const [line, gate] of [[palisade(4, 10, 20, 10), [20, 10]], [palisade(4, 2, 12, 10), [8, 6]]] as const) {
+      const sim = createSim(mapFrom(grass(32)), ALONE);
+      standing(sim, line);
+      const monsters = monsterField(sim);
+      turn(sim, gate[0], gate[1], SiteSwitch.Gate, true);
+      expect(sim.map.kinds[at(sim.map, gate[0], gate[1])]).toBe(TileKind.Gate);
+      expect(monsterField(sim)).toEqual(monsters);
+      const map = copyMap(sim.map);
+      expect(Array.from(sim.monsterFlow.walk)).toEqual(Array.from(createFlowField(map, sim.camp, sim.segments.slice()).walk));
+      expect(Array.from(sim.flow.walk)).toEqual(Array.from(createFlowField(map, sim.camp).walk));
+    }
+  });
+
+  it('takes the Closed switch only while it is a gate, and turned off clears it, so the next gate made there is open', () => {
+    const sim = createSim(mapFrom(grass(32)), ALONE);
+    standing(sim, palisade(4, 10, 27, 10));
+    const slot = slotAt(sim, 12, 10);
+    turn(sim, 12, 10, SiteSwitch.Closed, true);
+    expect(sim.orders.sites.switches[slot]).toBe(0);
+    turn(sim, 12, 10, SiteSwitch.Exempt, true);
+    expect(sim.orders.sites.switches[slot]).toBe(0);
+    turn(sim, 12, 10, SiteSwitch.Gate, true);
+    turn(sim, 12, 10, SiteSwitch.Closed, true);
+    expect(sim.orders.sites.switches[slot]).toBe(SiteSwitch.Gate | SiteSwitch.Closed);
+    turn(sim, 12, 10, SiteSwitch.Gate, false);
+    expect(sim.orders.sites.switches[slot]).toBe(0);
+    turn(sim, 12, 10, SiteSwitch.Gate, true);
+    expect(sim.map.kinds[at(sim.map, 12, 10)]).toBe(TileKind.Gate);
+  });
+
+  it('lets a settler through on his walk to the camp, onto no segment', () => {
+    const sim = createSim(mapFrom(grass(40)), { ...ALONE, villagers: 1 });
+    const { cx, y0, gate } = gatedRing(sim);
+    sim.tick = duskOf(2);
+    sim.villagers.x[0] = cx + 6.5;
+    sim.villagers.y[0] = y0 - 4 + 0.5;
+    const entered = new Set<number>();
+    for (let tick = 0; tick < 600 && tileAt(sim.map, sim.villagers.x[0]!, sim.villagers.y[0]!) !== sim.camp; tick++) {
+      step(sim);
+      entered.add(tileAt(sim.map, sim.villagers.x[0]!, sim.villagers.y[0]!));
+    }
+    expect(entered.has(sim.camp)).toBe(true);
+    expect(entered.has(gate)).toBe(true);
+    expect([...entered].some((tile) => sim.map.kinds[tile] === TileKind.Built)).toBe(false);
+  });
+
+  it('stops a shambler, which strikes it as a segment and never steps onto it, open or closed', () => {
+    for (const closed of [false, true]) {
+      const sim = createSim(mapFrom(grass(40)), ALONE);
+      const { cx, y0, gate } = gatedRing(sim);
+      if (closed) {
+        turn(sim, cx, y0, SiteSwitch.Closed, true);
+        step(sim);
+        expect(sim.map.kinds[gate]).toBe(TileKind.Built);
+      }
+      sim.tick = duskOf(7);
+      const row = strayOn(sim, cx, 1);
+      const entered = new Set<number>();
+      for (let tick = 0; tick < 400 && sim.monsters.state[row] !== MonsterState.Breaking; tick++) {
+        step(sim);
+        entered.add(tileAt(sim.map, sim.monsters.x[row]!, sim.monsters.y[row]!));
+      }
+      expect([closed, sim.monsters.state[row], nextTileIn(sim, row)]).toEqual([closed, MonsterState.Breaking, gate]);
+      expect(entered.has(gate)).toBe(false);
+      const health = sim.orders.sites.health[slotAt(sim, cx, y0)]!;
+      for (let tick = 0; tick < 41; tick++) step(sim);
+      expect(sim.orders.sites.health[slotAt(sim, cx, y0)]).toBe(health - 4);
+      expect(sim.monsters.y[row]).toBe(y0 - 0.5);
+    }
+  });
+
+  it('closes only once nobody stands on its tile, and the player’s close is never refused', () => {
+    const sim = createSim(mapFrom(grass(40)), { ...ALONE, villagers: 1 });
+    const { cx, y0, gate } = gatedRing(sim);
+    const slot = slotAt(sim, cx, y0);
+    turn(sim, cx, y0, SiteSwitch.Closed, true);
+    expect(sim.orders.sites.switches[slot]).toBe(SiteSwitch.Gate | SiteSwitch.Closed);
+    for (let tick = 0; tick < 50; tick++) {
+      sim.villagers.x[0] = cx + 0.5;
+      sim.villagers.y[0] = y0 + 0.5;
+      step(sim);
+      expect([sim.map.kinds[gate], sim.gates.closingCount]).toEqual([TileKind.Gate, 1]);
+    }
+    sim.villagers.x[0] = cx + 0.5;
+    sim.villagers.y[0] = y0 + 2.5;
+    step(sim);
+    expect([sim.map.kinds[gate], sim.gates.closingCount, sim.gates.open]).toEqual([TileKind.Built, 0, 0]);
+  });
+
+  it('opened again while closing stays open', () => {
+    const sim = createSim(mapFrom(grass(40)), { ...ALONE, villagers: 1 });
+    const { cx, y0, gate } = gatedRing(sim);
+    sim.villagers.x[0] = cx + 0.5;
+    sim.villagers.y[0] = y0 + 0.5;
+    turn(sim, cx, y0, SiteSwitch.Closed, true);
+    step(sim);
+    turn(sim, cx, y0, SiteSwitch.Closed, false);
+    sim.villagers.x[0] = cx + 0.5;
+    sim.villagers.y[0] = y0 + 2.5;
+    for (let tick = 0; tick < 5; tick++) step(sim);
+    expect([sim.map.kinds[gate], sim.gates.closingCount, sim.gates.open]).toEqual([TileKind.Gate, 0, 1]);
+  });
+
+  it('changes the settlers’ field and the route planner as fresh builds find them, and never the monsters’ field, as it opens, closes and is switched off', () => {
+    const sim = createSim(mapFrom(grass(40)), ALONE);
+    const { cx, cy, y0, x1, y1 } = gatedRing(sim);
+    const monsters = monsterField(sim);
+    const outside = at(sim.map, cx + 9, y0 - 3);
+    const pairs = [
+      [outside, sim.camp],
+      [sim.camp, outside],
+      [at(sim.map, x1 + 2, y1 + 2), outside],
+      [at(sim.map, cx - 2, cy + 3), at(sim.map, cx + 3, cy - 2)],
+    ] as const;
+    settlersMatchFresh(sim, pairs);
+    turn(sim, cx, y0, SiteSwitch.Closed, true);
+    step(sim);
+    expect(sim.flow.next[outside]).toBe(-1);
+    settlersMatchFresh(sim, pairs);
+    expect(monsterField(sim)).toEqual(monsters);
+    turn(sim, cx, y0, SiteSwitch.Closed, false);
+    settlersMatchFresh(sim, pairs);
+    expect(monsterField(sim)).toEqual(monsters);
+    turn(sim, cx, y0, SiteSwitch.Gate, false);
+    step(sim);
+    expect(sim.map.kinds[at(sim.map, cx, y0)]).toBe(TileKind.Built);
+    settlersMatchFresh(sim, pairs);
+    expect(monsterField(sim)).toEqual(monsters);
+  });
+
+  it('switched off as the last gate of a ring makes it a segment like any other and seals the ring', () => {
+    const sim = createSim(mapFrom(grass(40)), ALONE);
+    const { cx, y0, gate } = gatedRing(sim);
+    turn(sim, cx, y0, SiteSwitch.Gate, false);
+    expect(sim.gates.closingCount).toBe(1);
+    step(sim);
+    const slot = slotAt(sim, cx, y0);
+    expect([sim.map.kinds[gate], sim.segments[gate], sim.orders.sites.switches[slot], sim.orders.sites.state[slot]]).toEqual([TileKind.Built, 1, 0, SiteState.Built]);
+    expect(sim.flow.next[at(sim.map, 1, 1)]).toBe(-1);
+    expect(siteRefusal(sim.map, sim.orders, Building.Palisade, 30, 30)).toBe(null);
+  });
+
+  it('keeps a ring open to the divide test while it is open, and the line across the last opening is refused once it is closed', () => {
+    const sim = createSim(mapFrom(grass(40)), ALONE);
+    const cx = sim.camp % 40;
+    const cy = Math.floor(sim.camp / 40);
+    const [x0, y0, x1, y1] = [cx - 5, cy - 5, cx + 5, cy + 5];
+    standing(sim, palisade(x0, y0, x1, y0));
+    standing(sim, palisade(x1, y0 + 1, x1, y1));
+    standing(sim, palisade(x1 - 1, y1, x0, y1));
+    standing(sim, palisade(x0, y1 - 1, x0, y0 + 2));
+    const last = palisade(x0, y0 + 1);
+    expect(applyCommand(sim, last)).toEqual({ ok: false, order: 'palisade', refusal: 'divides' });
+    turn(sim, cx, y0, SiteSwitch.Gate, true);
+    turn(sim, cx, y0, SiteSwitch.Closed, true);
+    expect(sim.map.kinds[at(sim.map, cx, y0)]).toBe(TileKind.Gate);
+    expect(applyCommand(sim, last)).toEqual({ ok: false, order: 'palisade', refusal: 'divides' });
+    turn(sim, cx, y0, SiteSwitch.Closed, false);
+    expect(applyCommand(sim, last)).toEqual({ ok: true, order: 'palisade', tiles: 1, refused: 0 });
+  });
+
+  it('removed while open leaves both fields as fresh builds find them', () => {
+    const sim = createSim(mapFrom(grass(40)), ALONE);
+    const { cx, y0, gate } = gatedRing(sim);
+    turn(sim, cx, y0, SiteSwitch.Closed, true);
+    expect(sim.gates.closingCount).toBe(1);
+    applyCommand(sim, { kind: 'removeSegment', slot: slotAt(sim, cx, y0) });
+    expect([sim.map.kinds[gate], sim.segments[gate], sim.gates.open, sim.gates.closingCount]).toEqual([TileKind.Grass, 0, 0, 0]);
+    const map = copyMap(sim.map);
+    expect(Array.from(sim.flow.walk)).toEqual(Array.from(createFlowField(map, sim.camp).walk));
+    expect(Array.from(sim.monsterFlow.walk)).toEqual(Array.from(createFlowField(map, sim.camp, sim.segments.slice()).walk));
+    expect(offSteps(sim.map, sim.flow)).toEqual([]);
+  });
+});
+
+describe('the side of a shambler at a gated ring', () => {
+  function aimAt(sim: Sim, shambler: readonly [number, number], settler: readonly [number, number]): number {
+    strayOn(sim, shambler[0], shambler[1]);
+    sim.villagers.x[0] = settler[0] + 0.5;
+    sim.villagers.y[0] = settler[1] + 0.5;
+    gridVillagers(sim);
+    aim(sim, 0);
+    return sim.monsters.target[0]!;
+  }
+
+  it('leaves out a settler inside the ring whether its gate is open or closed, and takes one outside it', () => {
+    const sim = createSim(mapFrom(grass(40)), { ...ALONE, villagers: 1 });
+    const { cx, y0 } = gatedRing(sim);
+    expect(aimAt(sim, [cx, y0 - 2], [cx, y0 + 2])).toBe(-1);
+    expect(aimAt(sim, [cx, y0 - 2], [cx + 3, y0 - 3])).toBe(0);
+    expect(aimAt(sim, [cx, y0 - 2], [cx, y0])).toBe(-1);
+    sim.villagers.y[0] = y0 + 2.5;
+    turn(sim, cx, y0, SiteSwitch.Closed, true);
+    step(sim);
+    expect(sim.map.kinds[at(sim.map, cx, y0)]).toBe(TileKind.Built);
+    expect(aimAt(sim, [cx, y0 - 2], [cx, y0 + 2])).toBe(-1);
+    expect(aimAt(sim, [cx, y0 - 2], [cx + 3, y0 - 3])).toBe(0);
+    expect(aimAt(sim, [cx, y0 + 3], [cx, y0 + 2])).toBe(0);
+  });
+});
+
+describe('a shambler turning back at dawn', () => {
+  it('stands where a gate on its trail stops it, open as it is, until daylight kills it', () => {
+    const sim = createSim(mapFrom(grass(64)), ALONE);
+    sim.tick = duskOf(7);
+    const x = sim.camp % 64;
+    const row = strayOn(sim, x, 4);
+    for (let tick = 0; tick < 2000 && !isDawn(sim.tick); tick++) step(sim);
+    expect(sim.monsters.y[row]).toBeGreaterThan(20);
+    standing(sim, palisade(6, 15, 58, 15));
+    turn(sim, x, 15, SiteSwitch.Gate, true);
+    expect(sim.map.kinds[at(sim.map, x, 15)]).toBe(TileKind.Gate);
+    const dawn = sim.tick;
+    let northmost = Infinity;
+    while (sim.monsters.state[row] !== MonsterState.Gone && sim.tick < dawn + 1000) {
+      step(sim);
+      if (sim.monsters.state[row] !== MonsterState.Gone) northmost = Math.min(northmost, sim.monsters.y[row]!);
+    }
+    expect(northmost).toBe(16.5);
+  });
+});

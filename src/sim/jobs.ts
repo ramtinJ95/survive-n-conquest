@@ -1,6 +1,7 @@
-import { type Job, jobAt, kindOf, siteMidX, siteMidY } from './buildings';
+import { Building, type Job, jobAt, kindOf, siteMidX, siteMidY } from './buildings';
+import { setGateSwitch } from './gates';
 import { Good, putDownHeld } from './goods';
-import { SiteState, type SiteSwitch, setSitePlaces, setSiteSwitch } from './orders';
+import { SiteState, SiteSwitch, setSitePlaces, setSiteSwitch } from './orders';
 import type { Sim } from './sim';
 import { Leave, NO_TASK, VillagerState } from './villagerState';
 import type { Villagers } from './villagers';
@@ -105,11 +106,16 @@ export function setPlaces(sim: Sim, slot: number, places: number): void {
   fillPlaces(sim);
 }
 
-/** Turns a switch of a finished workplace on or off. A house is no workplace and has none. The levy reads the exemption at its next muster. */
+/**
+ * Turns a switch of a finished building on or off, where its kind has it: a
+ * workplace's Exempt, which the levy reads at its next muster, and a palisade
+ * segment's Gate and Closed, by `setGateSwitch`. A house has none.
+ */
 export function setSwitch(sim: Sim, slot: number, which: SiteSwitch, on: boolean): void {
   const { sites } = sim.orders;
-  if (sites.state[slot] !== SiteState.Built || kindOf(sites, slot).places === 0) return;
-  setSiteSwitch(sim.orders, slot, which, on);
+  if (sites.state[slot] !== SiteState.Built) return;
+  if (sites.kind[slot] === Building.Palisade) setGateSwitch(sim, slot, which, on);
+  else if (which === SiteSwitch.Exempt && kindOf(sites, slot).places > 0) setSiteSwitch(sim.orders, slot, which, on);
 }
 
 /** Opens the place of a villager that just died, and fills it by the nearest rule. */

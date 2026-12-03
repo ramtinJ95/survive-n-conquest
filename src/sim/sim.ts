@@ -11,6 +11,7 @@ import { type FlowField, createFlowField } from './flowField';
 import { type Fields, createFields } from './fields';
 import { type Foraging, createForaging } from './foraging';
 import { frost, frostTick } from './frost';
+import { type Gates, closeGates, createGates } from './gates';
 import { type Gathering, createGathering } from './gathering';
 import { type GoodsState, type PutDownSearch, createGoodsState, createPutDownSearch, refreshStack, spoilGoods } from './goods';
 import { type Households, MAX_HOUSEHOLDS, NO_HOME, NO_VILLAGER, addMember, createHouseholds, formHousehold } from './households';
@@ -26,7 +27,7 @@ import { CAMP_FOOD, type Stores, createStores } from './stores';
 import { reachTasks, refreshTasks, reopenTasks } from './tasks';
 import { Sex, freeName } from './names';
 import { type TileChanges, createTileChanges } from './tileChanges';
-import { type Villagers, addVillager, createVillagers, moveVillagers, startingNames, stopFallenTasks } from './villagers';
+import { type LostLand, type Villagers, addVillager, createLostLand, createVillagers, moveVillagers, settleShutGates, startingNames, stopFallenTasks } from './villagers';
 import { type WorkplaceYears, createWorkplaceYears, turnWorkplaceYears } from './workplaceYears';
 import { type Workshops, createWorkshops } from './workshops';
 
@@ -263,8 +264,9 @@ export interface Sim {
    * palisade is drawn.
    */
   readonly monsterFlow: FlowField;
-  /** 1 on each tile where a finished palisade segment stands, shared with `monsterFlow`. */
+  /** 1 on each tile where a finished palisade segment or gate stands, shared with `monsterFlow`. */
   readonly segments: Uint8Array;
+  readonly gates: Gates;
   /** Scratch for the side rule of a shambler's victim. Not part of the simulation's state. */
   readonly regions: Regions;
   readonly tileChanges: TileChanges;
@@ -288,6 +290,7 @@ export interface Sim {
   readonly stores: Stores;
   readonly putDownSearch: PutDownSearch;
   readonly pathSearch: PathSearch;
+  readonly lostLand: LostLand;
   /** Scratch for `fillPlaces`: the workers it counts at each site slot. Not part of the simulation's state. */
   readonly workers: Uint8Array;
   readonly tally: Tally;
@@ -370,6 +373,7 @@ export function createSim(source: TileMap, population: Population): Sim {
     flow,
     monsterFlow: createFlowField(map, camp, segments),
     segments,
+    gates: createGates(),
     regions: createRegions(map.size * map.size),
     tileChanges: createTileChanges(map.size * map.size),
     villagers,
@@ -390,6 +394,7 @@ export function createSim(source: TileMap, population: Population): Sim {
     stores: createStores(population.campFood ?? CAMP_FOOD),
     putDownSearch: createPutDownSearch(map.size * map.size),
     pathSearch: createPathSearch(map.size * map.size),
+    lostLand: createLostLand(map.size * map.size),
     workers: new Uint8Array(MAX_SITES),
     tally: {
       felled: 0, quarried: 0, stocked: 0, delivered: 0, built: 0, meals: 0, missed: 0, carriedHome: 0, died: 0,
@@ -484,8 +489,9 @@ export function applyCommand(sim: Sim, command: Command): OrderOutcome | undefin
  * which land gained walks to the camp, and then the steps of `DAWN` run in
  * their order. A step whose tick ends on the first tick of a calendar year
  * starts the year's births and deaths, and its ripe and killed field tiles, from 0, so what ran in it counts in the
- * year before. Then the villagers move, the grid of villagers lists where they
- * stand, and the animals and the monsters move, and at a dusk the night's
+ * year before. Then the villagers move, each closing gate that nobody stands
+ * on shuts, the grid of villagers lists where they stand, and the animals and
+ * the monsters move, and at a dusk the night's
  * strays come out. The blows land last, once every unit has moved, so reach is
  * measured where the frame draws them, and every blow of the tick lands before
  * anyone it kills dies. Once the settlement has died out, nothing runs.
@@ -506,6 +512,7 @@ export function step(sim: Sim): void {
     for (let at = 0; at < DAWN.length; at++) DAWN[at]!(sim);
   }
   moveVillagers(sim, night);
+  if (sim.gates.closingCount > 0 && closeGates(sim)) settleShutGates(sim);
   if (sim.flow.gainedCount > 0) reachTasks(sim);
   gridVillagers(sim);
   moveAnimals(sim, dawn);

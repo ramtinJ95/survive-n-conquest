@@ -55,10 +55,10 @@ export function copyMap(map: TileMap): TileMap {
   };
 }
 
-/** Units walk on grass, forest, and bare ground. Water, rock, and buildings stop them. */
+/** Units walk on grass, forest, bare ground, and an open gate's tile, which the palisade fences off for monsters (`unfenced`). Water, rock, and buildings stop them. */
 export function walkable(map: TileMap, tile: number): boolean {
   const kind = map.kinds[tile];
-  return kind === TileKind.Grass || kind === TileKind.Forest || kind === TileKind.Bare;
+  return kind === TileKind.Grass || kind === TileKind.Forest || kind === TileKind.Bare || kind === TileKind.Gate;
 }
 
 /** Whether a straight walk from one point to another, in steps of a quarter tile, stays on walkable land and cuts no blocked corner. */

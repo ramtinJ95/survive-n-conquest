@@ -1,5 +1,5 @@
 import { type FlowField, closeFlowTiles, openFlowTile, rebuildFlowField } from './flowField';
-import { type TileKind, walkable } from './map';
+import { TileKind, walkable } from './map';
 import type { Sim } from './sim';
 
 /** Int32 values per changed tile in `takeTileChanges`: tile, kind, tree, good, count, sown at, cut at. */
@@ -52,6 +52,34 @@ export function changeTile(sim: Sim, tile: number, kind: TileKind): void {
 export function closeTiles(sim: Sim, tiles: Int32Array, count: number): void {
   closeFlowTiles(sim.map, sim.flow, tiles, count);
   closeFlowTiles(sim.map, sim.monsterFlow, tiles, count);
+  forgetChanges(sim.monsterFlow);
+}
+
+/** Opens a gate's tile to settlers: its kind turns `TileKind.Gate`, and only their field changes, since a gate stops monsters in every state. */
+export function openGateTile(sim: Sim, tile: number): void {
+  sim.map.kinds[tile] = TileKind.Gate;
+  noteTileChange(sim, tile);
+  openFlowTile(sim.map, sim.flow, tile);
+}
+
+/** Shuts `count` gate tiles of `tiles` to settlers: their kind turns `TileKind.Built`, and only the settlers' field changes. */
+export function shutGateTiles(sim: Sim, tiles: Int32Array, count: number): void {
+  for (let i = 0; i < count; i++) {
+    sim.map.kinds[tiles[i]!] = TileKind.Built;
+    noteTileChange(sim, tiles[i]!);
+  }
+  closeFlowTiles(sim.map, sim.flow, tiles, count);
+}
+
+/**
+ * Turns the tile of a gate that settlers walk to grass, its segment already
+ * off `sim.segments`. Settlers walk it as before, so only the monsters' field
+ * changes: the tile and the corners past it open to them.
+ */
+export function clearGateTile(sim: Sim, tile: number): void {
+  sim.map.kinds[tile] = TileKind.Grass;
+  noteTileChange(sim, tile);
+  openFlowTile(sim.map, sim.monsterFlow, tile);
   forgetChanges(sim.monsterFlow);
 }
 

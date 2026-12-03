@@ -236,6 +236,11 @@ export function switchedOn(orders: Orders, slot: number, which: SiteSwitch): boo
   return (orders.sites.switches[slot]! & which) !== 0;
 }
 
+/** Whether the palisade segment in `slot` is a gate the player wants open: its Gate switch on and its Closed switch off. */
+export function wantsOpen(orders: Orders, slot: number): boolean {
+  return (orders.sites.switches[slot]! & (SiteSwitch.Gate | SiteSwitch.Closed)) === SiteSwitch.Gate;
+}
+
 /** Turns a site whose work is done into a building. */
 export function finishSite(orders: Orders, slot: number): void {
   orders.sites.state[slot] = SiteState.Built;
@@ -366,17 +371,29 @@ const BEFORE = 1;
 const AFTER = 2;
 
 /**
- * Marks with `bit` every tile that a walk from the camp reaches, where sites, buildings, the segments held earlier in
- * a palisade's line, and tiles that already hold `bit` block the walk. Walks cut a corner only past two walkable tiles, so side steps reach exactly
- * what walks reach.
+ * Whether the divide test's walks go through a tile: walkable land with no site or building, or a finished gate the
+ * player wants open. A gate that is closing counts as shut, as it will be, and a segment held earlier in the line
+ * being checked as a site.
+ */
+function letsThrough(map: TileMap, orders: Orders, tile: number): boolean {
+  if (!walkable(map, tile) || orders.held[tile] === 1) return false;
+  if (orders.claims[tile] !== Claim.Site) return true;
+  const slot = orders.siteOf[tile]!;
+  return orders.sites.kind[slot] === Building.Palisade && orders.sites.state[slot] === SiteState.Built && wantsOpen(orders, slot);
+}
+
+/**
+ * Marks with `bit` every tile that a walk from the camp reaches, where sites, buildings but a gate the player wants
+ * open, the segments held earlier in a palisade's line, and tiles that already hold `bit` block the walk. Walks cut a
+ * corner only past two walkable tiles, so side steps reach exactly what walks reach.
  */
 function markReach(map: TileMap, orders: Orders, bit: number): void {
   const { size } = map;
-  const { claims, reached, queue, held } = orders;
+  const { reached, queue } = orders;
   let head = 0;
   let tail = 0;
   const enqueue = (tile: number) => {
-    if ((reached[tile]! & bit) !== 0 || !walkable(map, tile) || claims[tile] === Claim.Site || held[tile] === 1) return;
+    if ((reached[tile]! & bit) !== 0 || !letsThrough(map, orders, tile)) return;
     reached[tile] = reached[tile]! | bit;
     queue[tail++] = tile;
   };
@@ -408,7 +425,7 @@ function mayDivide(map: TileMap, orders: Orders, x: number, y: number): boolean 
     const rx = x + RING_X[at]!;
     const ry = y + RING_Y[at]!;
     const tile = ry * size + rx;
-    if (rx < 0 || ry < 0 || rx >= size || ry >= size || !walkable(map, tile) || orders.claims[tile] === Claim.Site || orders.held[tile] === 1) continue;
+    if (rx < 0 || ry < 0 || rx >= size || ry >= size || !letsThrough(map, orders, tile)) continue;
     open |= 1 << at;
   }
   if (open === 0xff) return false;

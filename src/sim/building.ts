@@ -8,7 +8,8 @@ import { planPath } from './paths';
 import type { Sim } from './sim';
 import type { TaskKind } from './tasks';
 import { openStore } from './stores';
-import { changeTile, closeTiles, noteTileChange } from './tileChanges';
+import { unlistClosing } from './gates';
+import { changeTile, clearGateTile, closeTiles, noteTileChange } from './tileChanges';
 import { type TileSet, createTileSet, nearestOpen, setOpen } from './tileSet';
 import { resetWorkplaceYears } from './workplaceYears';
 
@@ -177,10 +178,11 @@ export function finishBuilding(sim: Sim, slot: number): void {
 }
 
 /**
- * Takes down a finished palisade segment, as the player does from its panel
- * and as one falls to shamblers' blows. Its tile opens as grass in both routes,
- * its slot is free, and its logs are gone. A slot that holds no finished
- * segment is left as it is.
+ * Takes down a finished palisade segment or gate, as the player does from its
+ * panel and as one falls to shamblers' blows. Its tile opens as grass in both
+ * routes, its slot is free, and its logs are gone. A gate's tile that settlers
+ * walked opens to the monsters alone. A slot that holds no finished segment is
+ * left as it is.
  */
 export function takeDownSegment(sim: Sim, slot: number): void {
   const { sites } = sim.orders;
@@ -188,7 +190,13 @@ export function takeDownSegment(sim: Sim, slot: number): void {
   const tile = siteAnchor(sim.orders, slot);
   removeSegment(sim.orders, slot);
   sim.segments[tile] = 0;
-  changeTile(sim, tile, TileKind.Grass);
+  unlistClosing(sim.gates, slot);
+  if (sim.map.kinds[tile] !== TileKind.Gate) {
+    changeTile(sim, tile, TileKind.Grass);
+    return;
+  }
+  sim.gates.open -= 1;
+  clearGateTile(sim, tile);
 }
 
 function cornerTile(orders: Orders, slot: number, corner: number): number {

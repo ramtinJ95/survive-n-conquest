@@ -56,9 +56,12 @@ export function onTheHunt(state: number): boolean {
 const near = (ax: number, ay: number, bx: number, by: number, reach: number) => (ax - bx) ** 2 + (ay - by) ** 2 <= reach * reach;
 
 /**
- * The regions of the land with every palisade segment counted as blocked, each
- * filled from a tile only when the side rule needs it. Each fill takes the next
- * number, and the fills made before the settlers' field last changed no longer count.
+ * The regions of the land with every palisade segment and gate counted as
+ * blocked, each filled from a tile only when the side rule needs it. Each fill
+ * takes the next number, and the fills made before either field last changed
+ * no longer count: the settlers' field changes with the land and a gate's
+ * opening and closing, and the monsters' field alone when an open gate is
+ * taken down.
  */
 export interface Regions {
   /** The number of the fill that last reached each tile. */
@@ -68,26 +71,28 @@ export interface Regions {
   next: number;
   /** The first number that counts. */
   first: number;
-  /** The settlers' field's `changes` when `first` was set. */
+  /** The settlers' and the monsters' fields' `changes` when `first` was set. */
   changes: number;
+  monsterChanges: number;
 }
 
 export function createRegions(tiles: number): Regions {
-  return { region: new Int32Array(tiles), queue: new Int32Array(tiles), next: 1, first: 1, changes: -1 };
+  return { region: new Int32Array(tiles), queue: new Int32Array(tiles), next: 1, first: 1, changes: -1, monsterChanges: -1 };
 }
 
 /**
- * The number of the region of a walkable tile. When no fill since the settlers'
- * field last changed reached it, it fills its region by side steps over walkable
- * tiles that hold no palisade segment or gate, which reach what walks over them
+ * The number of the region of a walkable tile that holds no palisade segment
+ * or gate. When no fill since either field last changed reached it, it fills
+ * its region by side steps over such tiles, which reach what walks over them
  * reach, since a walk cuts a corner only past two such tiles.
  */
 function regionOf(sim: Sim, tile: number): number {
-  const { map, flow, regions } = sim;
+  const { map, flow, monsterFlow, regions } = sim;
   const { region, queue } = regions;
-  if (regions.changes !== flow.changes) {
+  if (regions.changes !== flow.changes || regions.monsterChanges !== monsterFlow.changes) {
     regions.first = regions.next;
     regions.changes = flow.changes;
+    regions.monsterChanges = monsterFlow.changes;
   }
   if (region[tile]! >= regions.first) return region[tile]!;
   const { size } = map;
@@ -110,19 +115,22 @@ function regionOf(sim: Sim, tile: number): number {
 
 /**
  * Whether villager `id` stands on the side of a shambler at a point: in one
- * region of the land with every palisade segment counted as blocked. The land
- * the settlers' field reaches is one region, so a tile on it and a tile off it
- * are two, and only two tiles that only the monsters' field reaches, in land
- * that segments shut off, need their regions filled. Until gates, no segment
- * may shut land off, so that case comes only where a test builds it. Where
- * either tile lies on land that neither field reaches, the two are on one
- * side, as in a game with no palisade.
+ * region of the land with every palisade segment and gate counted as blocked.
+ * Where either tile lies on land that neither field reaches, the two are on
+ * one side, as in a game with no palisade. While no gate is open to settlers,
+ * the land the settlers' field reaches is one region, so a tile on it and a
+ * tile off it are two, and only two tiles that only the monsters' field
+ * reaches, in land that segments and closed gates shut off, need their regions
+ * filled. An open gate joins the settlers' land across it, so while one is
+ * open every answer fills regions, and a settler in a gateway stands on
+ * nobody's side.
  */
 function onItsSide(sim: Sim, x: number, y: number, id: number): boolean {
   const { map, flow, monsterFlow, villagers } = sim;
   const from = tileAt(map, x, y);
   const to = tileAt(map, villagers.x[id]!, villagers.y[id]!);
   if (monsterFlow.next[from] === -1 || monsterFlow.next[to] === -1) return true;
+  if (sim.gates.open > 0) return sim.segments[to] !== 1 && regionOf(sim, from) === regionOf(sim, to);
   const fromCamp = flow.next[from] !== -1;
   const toCamp = flow.next[to] !== -1;
   if (fromCamp || toCamp) return fromCamp && toCamp;

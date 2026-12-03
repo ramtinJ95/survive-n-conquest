@@ -712,36 +712,58 @@ function routeStands(map: TileMap, villagers: Villagers, id: number): boolean {
   return true;
 }
 
+/** Scratch for `leaveClosedLand`: the settle in which each tile last lost its walk to the camp, counted in `settles`. Not part of the simulation's state. */
+export interface LostLand {
+  readonly settle: Uint32Array;
+  settles: number;
+}
+
+export function createLostLand(tiles: number): LostLand {
+  return { settle: new Uint32Array(tiles), settles: 0 };
+}
+
 /**
- * Settles every unit after a finished house closed tiles, in the tick it was
- * finished, before the next unit moves. Tasks on land that lost its walk to
- * the camp close. A villager that stands where no walk reaches the camp moves
- * to the nearest tile with one, as on the house or on land that reached the
- * camp only across its site, and a monster to the nearest tile off the
- * palisade with a walk in the monsters' field. A villager or a monster on a
- * palisade segment steps off it to the camp's side, by `stepOffSegment`. An animal on the house moves to the
- * nearest grass or forest. A villager whose task fell, or whose work tile lost its
- * walk, gives the task up. One that moved, or whose route crossed what closed,
- * plans its route again.
+ * Settles every unit after tiles stopped settlers, in the tick they did,
+ * before the next unit moves. Tasks on land that lost its walk to the camp
+ * close. A villager whose task fell, or whose work tile lost its walk, gives
+ * the task up, and one whose route crossed what closed plans it again or gives
+ * the task up. A levied man whose route crossed it drops the route.
+ *
+ * Where a finished building closed them (`moves`), a villager on its tiles, or
+ * on land that lost its walk in this change, as land that reached the camp
+ * only across its site, moves to the nearest tile with a walk, and plans its
+ * route again. A monster moves to the nearest tile off the palisade with a
+ * walk in the monsters' field. A villager or a monster on a palisade segment
+ * steps off it to the camp's side, by `stepOffSegment`. An animal on the house
+ * moves to the nearest grass or forest. A villager on land that had no walk
+ * before, as one a closed gate shut out, stays there.
+ *
+ * Where gates shut, nobody moves, and every villager with no task whose route
+ * crossed a gate drops the route.
  */
-function leaveClosedLand(sim: Sim): void {
-  const { map, flow, villagers, monsters, animals } = sim;
+function leaveClosedLand(sim: Sim, moves: boolean): void {
+  const { map, flow, villagers, monsters, animals, lostLand } = sim;
+  const settle = moves ? ++lostLand.settles : 0;
+  for (let i = 0; moves && i < flow.lostCount; i++) lostLand.settle[flow.lost[i]!] = settle;
   loseTasks(sim);
   for (let id = 0; id < villagers.count; id++) {
     if (villagers.state[id] === VillagerState.Dead) continue;
-    const moved = stepOffSegment(sim, villagers.x, villagers.y, id) || standOn(sim, villagers.x, villagers.y, id, reached);
+    const tile = tileAt(map, villagers.x[id]!, villagers.y[id]!);
+    const leaves = moves && (!walkable(map, tile) || lostLand.settle[tile] === settle);
+    const moved = leaves && (stepOffSegment(sim, villagers.x, villagers.y, id) || standOn(sim, villagers.x, villagers.y, id, reached));
     if (moved) {
       villagers.targetX[id] = villagers.x[id]!;
       villagers.targetY[id] = villagers.y[id]!;
     }
     if (villagers.task[id] === NO_TASK) {
-      if (villagers.leave[id] !== Leave.None && (moved || !routeStands(map, villagers, id))) villagers.pathLength[id] = 0;
+      if ((villagers.leave[id] !== Leave.None || !moves) && (moved || !routeStands(map, villagers, id))) villagers.pathLength[id] = 0;
       continue;
     }
     const workTile = villagers.workTile[id]!;
     if (!stands(sim, id) || flow.next[workTile] === -1) stopTask(sim, id);
     else if ((moved || !routeStands(map, villagers, id)) && !planPath(sim, id, workTile)) stopTask(sim, id);
   }
+  if (!moves) return;
   for (let row = 0; row < monsters.used; row++) {
     const state = monsters.state[row];
     if (state === MonsterState.Gone) continue;
@@ -749,6 +771,11 @@ function leaveClosedLand(sim: Sim): void {
     if (moved && state !== MonsterState.Looping) settleTrail(sim, row);
   }
   for (let row = 0; row < MAX_ANIMALS; row++) if (animals.state[row] !== AnimalState.Gone) standOn(sim, animals.x, animals.y, row, grazed);
+}
+
+/** Settles the villagers after closing gates shut, in the tick they shut, by `leaveClosedLand`: tasks and routes, and nobody moves. */
+export function settleShutGates(sim: Sim): void {
+  leaveClosedLand(sim, false);
 }
 
 /** One tick of a villager that holds a task: it gives the task up when it no longer stands or its kind can no longer follow it, walks its route, then works. */
@@ -772,7 +799,7 @@ function doTask(sim: Sim, id: number): void {
   if (wanting(villagers, id) && (sim.tick & 1) === 1) return;
   if (!kind.work(sim, id)) return;
   stopTask(sim, id);
-  if (sim.flow.lostCount > 0) leaveClosedLand(sim);
+  if (sim.flow.lostCount > 0) leaveClosedLand(sim, true);
 }
 
 /**
