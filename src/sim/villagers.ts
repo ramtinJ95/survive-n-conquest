@@ -291,6 +291,34 @@ function stepToward(map: TileMap, villagers: Villagers, id: number, toX: number,
   return true;
 }
 
+/** Whether the villager stands on a tile with a walk to the camp. */
+function walksHome(sim: Sim, id: number): boolean {
+  return sim.flow.next[tileAt(sim.map, sim.villagers.x[id]!, sim.villagers.y[id]!)] !== -1;
+}
+
+/** Leaves the villager shut out, on land that closed gates cut off from the camp, with no route and no work tile. */
+function shutOut(villagers: Villagers, id: number): void {
+  villagers.state[id] = VillagerState.ShutOut;
+  villagers.workTile[id] = -1;
+  villagers.pathLength[id] = 0;
+  villagers.pathCursor[id] = 0;
+  villagers.targetX[id] = villagers.x[id]!;
+  villagers.targetY[id] = villagers.y[id]!;
+}
+
+/**
+ * One tick of a villager shut out: he walks the monsters' way in from his
+ * tile, toward the camp, and stands where its next tile is a palisade segment
+ * or gate, or land he cannot walk. That is where the palisade stops his way to
+ * the camp, and he rests there in the open.
+ */
+function waitAtWall(sim: Sim, id: number): void {
+  const { map, monsterFlow, villagers } = sim;
+  const next = monsterFlow.next[tileAt(map, villagers.x[id]!, villagers.y[id]!)]!;
+  if (next < 0 || sim.segments[next] === 1 || !walkable(map, next)) return;
+  stepToward(map, villagers, id, (next % map.size) + 0.5, Math.floor(next / map.size) + 0.5);
+}
+
 /** One step along the camp's flow field. A villager with no walk to the camp stays where it stands. */
 function stepHome(sim: Sim, id: number): void {
   const { map, flow, villagers } = sim;
@@ -443,27 +471,32 @@ function keepCamp(sim: Sim, id: number): void {
   if (away > 0) stepToward(map, villagers, id, Math.fround(centerX + (awayX / away) * CAMP_RADIUS), Math.fround(centerY + (awayY / away) * CAMP_RADIUS));
 }
 
+/** Whether the villager's night has begun: on its way, at home or at the camp, or shut out. */
 function atNight(state: number): boolean {
-  return state === VillagerState.GoingToCamp || atCamp(state) || state === VillagerState.GoingIn || state === VillagerState.Inside;
+  return state === VillagerState.GoingToCamp || atCamp(state) || state === VillagerState.GoingIn || state === VillagerState.Inside || state === VillagerState.ShutOut;
 }
 
 /**
  * Ends the villager's day: it gives its task up and goes in to the house it
  * lives in, or to the camp when it lives in none. One going in picks its door now
- * and plans its route on its think tick. One with no walk to the camp, or no
- * door, keeps a work tile of -1 and stays where it stands.
+ * and plans its route on its think tick. One with no door keeps a work tile of
+ * -1 and stays where it stands. One with no walk to the camp, which closed
+ * gates shut out, waits at the wall.
  */
 export function nightfall(sim: Sim, id: number): void {
-  const { map, villagers } = sim;
+  const { villagers } = sim;
   endTask(sim, id);
+  if (!walksHome(sim, id)) {
+    shutOut(villagers, id);
+    return;
+  }
   const home = houseOf(sim.households, villagers, id);
   if (home === NO_HOME) {
     villagers.state[id] = VillagerState.GoingToCamp;
     return;
   }
   villagers.state[id] = VillagerState.GoingIn;
-  const reaches = sim.flow.next[tileAt(map, villagers.x[id]!, villagers.y[id]!)] !== -1;
-  villagers.workTile[id] = reaches ? nearestDoor(sim, home, villagers.x[id]!, villagers.y[id]!) : -1;
+  villagers.workTile[id] = nearestDoor(sim, home, villagers.x[id]!, villagers.y[id]!);
   villagers.pathLength[id] = 0;
   villagers.pathCursor[id] = 0;
 }
@@ -838,7 +871,9 @@ function serveDawn(sim: Sim, id: number): void {
  * spear while he holds that task, then marches along the camp's flow field to
  * the camp center and stands at the camp. There he takes his meal and his
  * night the first tick of the night that finds him there, as a settler who
- * sleeps at the camp, and fights on the levy's ground.
+ * sleeps at the camp, and fights on the levy's ground. One that closed gates
+ * shut out waits at the wall until a gate opens, and the dawn judges him as
+ * one never judged.
  */
 function serve(sim: Sim, id: number, night: boolean, thinks: boolean): void {
   const { map, flow, villagers } = sim;
@@ -846,6 +881,11 @@ function serve(sim: Sim, id: number, night: boolean, thinks: boolean): void {
   if (villagers.task[id] !== NO_TASK) {
     doTask(sim, id);
     if (villagers.task[id] === NO_TASK && state[id] !== VillagerState.Dead) state[id] = VillagerState.Marching;
+    return;
+  }
+  if (!walksHome(sim, id)) {
+    if (state[id] !== VillagerState.ShutOut) shutOut(villagers, id);
+    waitAtWall(sim, id);
     return;
   }
   if (state[id] !== VillagerState.Standing && state[id] !== VillagerState.Fighting) {
@@ -897,7 +937,10 @@ function standGround(sim: Sim, id: number, thinks: boolean): void {
  * to eat first. At dusk a villager gives its task up at once. One whose
  * household has a house sets out for it on the tick of its group and goes in.
  * The others walk to their spots at the camp. The choice is made only at dusk, so a home gained in the night
- * is first used the next night. At dawn every villager is idle again where it
+ * is first used the next night. A villager on land that closed gates cut off
+ * from the camp is shut out: he looks for no work, since none he could reach is
+ * open, and waits at the wall by day and by night, until a gate opens and he
+ * goes on with his day or home for the night. At dawn every villager is idle again where it
  * stands, so one that was inside comes out on the tile it went in on. While the
  * levy stands it musters first, and each levied man serves in it instead.
  */
@@ -912,16 +955,23 @@ export function moveVillagers(sim: Sim, night: boolean): void {
       continue;
     }
     if (night) {
-      if (!atNight(state[id]!)) nightfall(sim, id);
+      const now = state[id]!;
+      if (!atNight(now) || (now === VillagerState.ShutOut && walksHome(sim, id))) nightfall(sim, id);
+      else if ((now === VillagerState.GoingIn || now === VillagerState.GoingToCamp) && !walksHome(sim, id)) shutOut(sim.villagers, id);
       if (state[id] === VillagerState.GoingIn) goIn(sim, id, id % THINK_GROUPS === group);
+      else if (state[id] === VillagerState.ShutOut) waitAtWall(sim, id);
       else if (state[id] !== VillagerState.Inside) goToCamp(sim, id);
       continue;
     }
     const thinks = id % THINK_GROUPS === group;
     if (thinks && wantsMeal(sim, id) && task[id] !== NO_TASK && taskKind(sim, id) !== EATING) stopTask(sim, id);
-    const free = state[id] === VillagerState.Idle || state[id] === VillagerState.Waiting;
-    if (free && thinks) state[id] = takeTask(sim, id) ? VillagerState.Walking : VillagerState.Idle;
+    const free = state[id] === VillagerState.Idle || state[id] === VillagerState.Waiting || state[id] === VillagerState.ShutOut;
+    if (free && thinks) {
+      if (!walksHome(sim, id)) shutOut(sim.villagers, id);
+      else state[id] = takeTask(sim, id) ? VillagerState.Walking : VillagerState.Idle;
+    }
     if (state[id] === VillagerState.Idle) idle(sim, id, thinks);
+    else if (state[id] === VillagerState.ShutOut) waitAtWall(sim, id);
     else if (state[id] !== VillagerState.Waiting) doTask(sim, id);
   }
 }

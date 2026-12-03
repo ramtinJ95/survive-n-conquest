@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { finishBuilding } from './building';
-import { Building } from './buildings';
+import { BUILDING, deliver, finishBuilding } from './building';
+import { BUILDINGS, Building } from './buildings';
 import { TICKS_PER_DAY, firstTickOf, seasonAt } from './calendar';
 import { aim } from './combat';
 import { dawnTick, isDawn } from './daylight';
@@ -8,9 +8,14 @@ import { type FlowField, createFlowField } from './flowField';
 import { gridVillagers } from './grid';
 import { DIRECTIONS, TileKind, type TileMap, copyMap, stepLength, stepTo, tileAt } from './map';
 import { MonsterState, SHAMBLER_HEALTH, nextTileIn } from './monsters';
-import { type OrderCommand, SiteState, SiteSwitch, siteRefusal } from './orders';
+import { type OrderCommand, SiteState, SiteSwitch, setSiteWork, siteRefusal } from './orders';
 import { createPathSearch, findPath } from './paths';
+import { Good } from './goods';
+import { GATHERING } from './gathering';
+import { Sex } from './names';
 import { NO_STRAYS, type Population, type Sim, applyCommand, createSim, step } from './sim';
+import { TASK_KINDS } from './tasks';
+import { Leave, NO_TASK, VillagerState } from './villagerState';
 import { at, mapFrom } from './testMaps';
 
 const ALONE: Population = { villagers: 0, monsters: 0, animals: false, strayNight: NO_STRAYS };
@@ -330,5 +335,122 @@ describe('a shambler turning back at dawn', () => {
       if (sim.monsters.state[row] !== MonsterState.Gone) northmost = Math.min(northmost, sim.monsters.y[row]!);
     }
     expect(northmost).toBe(16.5);
+  });
+});
+
+describe('a settler shut out by a closed gate', () => {
+  /** A gated ring on an open map of 40 tiles, its gate closed, with villager `id` put on a tile outside it, east of the ring. */
+  function shutRing(population: Population) {
+    const sim = createSim(mapFrom(grass(40)), population);
+    const ring = gatedRing(sim);
+    turn(sim, ring.cx, ring.y0, SiteSwitch.Closed, true);
+    const place = (id: number, x: number, y: number) => {
+      for (const xs of [sim.villagers.x, sim.villagers.targetX]) xs[id] = x + 0.5;
+      for (const ys of [sim.villagers.y, sim.villagers.targetY]) ys[id] = y + 0.5;
+    };
+    return { sim, ...ring, place };
+  }
+  const tileOf = (sim: Sim, id: number) => tileAt(sim.map, sim.villagers.x[id]!, sim.villagers.y[id]!);
+
+  it('at dusk walks the monsters’ way to the wall, sleeps there in the open, and is judged at dawn as one who never came home', () => {
+    const { sim, x1, cy, place } = shutRing({ ...ALONE, villagers: 2 });
+    place(1, x1 + 6, cy - 3);
+    step(sim);
+    sim.tick = duskOf(2);
+    const missed = sim.tally.missed;
+    const states = new Set<number>();
+    let last = -1;
+    while (!isDawn(sim.tick)) {
+      step(sim);
+      states.add(sim.villagers.state[1]!);
+      last = tileOf(sim, 1);
+    }
+    expect([...states]).toEqual([VillagerState.ShutOut]);
+    expect(sim.flow.next[last]).toBe(-1);
+    expect(sim.segments[sim.monsterFlow.next[last]!]).toBe(1);
+    expect(last % 40).toBe(x1 + 1);
+    expect(sim.villagers.state[0]).toBe(VillagerState.Settling);
+    step(sim);
+    expect([sim.villagers.missedMeals[0], sim.villagers.missedMeals[1], sim.tally.missed - missed]).toEqual([0, 1, 1]);
+  });
+
+  it('by day looks for no work and sets none aside, and once the gate opens goes on with his day', () => {
+    const rows = grass(40).map((row, y) => (y === 20 ? row.slice(0, 20) + 'T' + row.slice(21) : row));
+    const sim = createSim(mapFrom(rows), { ...ALONE, villagers: 1 });
+    const { cx, y0, x1, cy } = gatedRing(sim);
+    expect(sim.flow.next[at(sim.map, 20, 20)]).not.toBe(-1);
+    turn(sim, cx, y0, SiteSwitch.Closed, true);
+    for (const xs of [sim.villagers.x, sim.villagers.targetX]) xs[0] = x1 + 6.5;
+    for (const ys of [sim.villagers.y, sim.villagers.targetY]) ys[0] = cy + 0.5;
+    applyCommand(sim, { kind: 'markArea', order: 'chop', area: { x0: 20, y0: 20, x1: 20, y1: 20 } });
+    for (let tick = 0; tick < 200; tick++) step(sim);
+    expect([sim.villagers.state[0], sim.villagers.task[0], sim.gathering.setAsideCount]).toEqual([VillagerState.ShutOut, NO_TASK, 0]);
+    turn(sim, cx, y0, SiteSwitch.Closed, false);
+    for (let tick = 0; tick < 10; tick++) step(sim);
+    expect([sim.villagers.state[0], sim.villagers.task[0]]).toEqual([VillagerState.Walking, TASK_KINDS.indexOf(GATHERING) + 1]);
+  });
+
+  it('on his way to the camp stops at the wall when the gate shuts, and goes on to the camp when it opens again in the night', () => {
+    const sim = createSim(mapFrom(grass(40)), { ...ALONE, villagers: 1 });
+    const { cx, y0 } = gatedRing(sim);
+    for (const xs of [sim.villagers.x, sim.villagers.targetX]) xs[0] = cx + 8.5;
+    for (const ys of [sim.villagers.y, sim.villagers.targetY]) ys[0] = y0 - 6 + 0.5;
+    sim.tick = duskOf(2);
+    for (let tick = 0; tick < 5; tick++) step(sim);
+    expect(sim.villagers.state[0]).toBe(VillagerState.GoingToCamp);
+    turn(sim, cx, y0, SiteSwitch.Closed, true);
+    step(sim);
+    step(sim);
+    expect(sim.villagers.state[0]).toBe(VillagerState.ShutOut);
+    for (let tick = 0; tick < 200; tick++) step(sim);
+    expect(sim.villagers.state[0]).toBe(VillagerState.ShutOut);
+    turn(sim, cx, y0, SiteSwitch.Closed, false);
+    while (!isDawn(sim.tick) && sim.villagers.state[0] !== VillagerState.Settling) step(sim);
+    expect(sim.villagers.state[0]).toBe(VillagerState.Settling);
+    expect(sim.villagers.judged[0]).toBe(1);
+  });
+
+  it('who is levied waits at the wall, and the dawn judges him as one never judged at the camp', () => {
+    const settlers = [{ members: [{ sex: Sex.Man, age: 30 }, { sex: Sex.Woman, age: 28 }] }];
+    const { sim, x1, cy, place } = shutRing({ ...ALONE, villagers: 2, settlers });
+    place(0, x1 + 6, cy - 3);
+    step(sim);
+    sim.tick = duskOf(2);
+    step(sim);
+    applyCommand(sim, { kind: 'ringBell' });
+    expect(sim.villagers.leave[0]).toBe(Leave.Levy);
+    const states = new Set<number>();
+    while (!isDawn(sim.tick)) {
+      step(sim);
+      states.add(sim.villagers.state[0]!);
+    }
+    expect([...states]).toEqual([VillagerState.ShutOut]);
+    expect(sim.flow.next[tileOf(sim, 0)]).toBe(-1);
+    expect(sim.villagers.judged[0]).toBe(0);
+    step(sim);
+    expect([sim.villagers.leave[0], sim.villagers.missedMeals[0]]).toEqual([Leave.Levy, 1]);
+  });
+
+  it('stays outside, with a shambler there, when a building behind the ring is finished', () => {
+    const { sim, cx, cy, x1, place } = shutRing({ ...ALONE, villagers: 2 });
+    place(1, x1 + 3, cy + 1);
+    step(sim);
+    expect(sim.map.kinds[at(sim.map, cx, cy - 5)]).toBe(TileKind.Built);
+    const row = strayOn(sim, x1 + 6, cy - 2);
+    sim.monsters.state[row] = MonsterState.TurningBack;
+    expect(applyCommand(sim, { kind: 'place', building: Building.Hut, x: cx + 2, y: cy + 2 })).toMatchObject({ ok: true });
+    const slot = slotAt(sim, cx + 2, cy + 2);
+    for (let unit = 0; unit < 8; unit++) deliver(sim, slot, Good.Log);
+    setSiteWork(sim.orders, slot, BUILDINGS[Building.Hut].workTicks - 3);
+    let builder = -1;
+    for (let tick = 0; tick < 400 && sim.orders.sites.state[slot] !== SiteState.Built; tick++) {
+      step(sim);
+      if (sim.villagers.task[0] === TASK_KINDS.indexOf(BUILDING) + 1) builder = 0;
+    }
+    expect([builder, sim.orders.sites.state[slot]]).toEqual([0, SiteState.Built]);
+    expect(sim.villagers.state[1]).toBe(VillagerState.ShutOut);
+    expect(sim.flow.next[tileAt(sim.map, sim.villagers.x[1]!, sim.villagers.y[1]!)]).toBe(-1);
+    expect(sim.flow.next[tileAt(sim.map, sim.monsters.x[row]!, sim.monsters.y[row]!)]).toBe(-1);
+    expect(sim.monsters.x[row]).toBe(x1 + 6.5);
   });
 });

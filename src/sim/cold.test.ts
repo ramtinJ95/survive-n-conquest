@@ -62,7 +62,7 @@ function finished(sim: Sim, kind: Building, x: number, y: number): number {
   return slot;
 }
 
-/** Strands a villager on the island, from where it never reaches the camp or its door. */
+/** Strands a villager on the island, from where it never reaches the camp or its door, so it is shut out. */
 function strand(sim: Sim, id: number): void {
   sim.villagers.x[id] = 2.5;
   sim.villagers.y[id] = 2.5;
@@ -115,7 +115,7 @@ describe('a winter night at the camp', () => {
     sim.villagers.coldNights.fill(0);
     strand(sim, 0);
     lateNightOf(sim, 12);
-    expect(states(sim)).toEqual([VillagerState.GoingToCamp, VillagerState.Settling]);
+    expect(states(sim)).toEqual([VillagerState.ShutOut, VillagerState.Settling]);
     expect(cold(sim)).toEqual([0, 1]);
     step(sim);
     expect(dateAt(sim.tick - 1)).toMatchObject({ day: 13, season: 'Spring' });
@@ -128,7 +128,7 @@ describe('a winter night at the camp', () => {
     duskOf(sim, 9);
     strand(sim, 0);
     lateNightOf(sim, 9);
-    expect(states(sim)).toEqual([VillagerState.GoingToCamp]);
+    expect(states(sim)).toEqual([VillagerState.ShutOut]);
     step(sim);
     expect(dateAt(sim.tick - 1)).toMatchObject({ day: 10, season: 'Winter' });
     expect(missed(sim)).toEqual([1]);
@@ -201,7 +201,7 @@ describe('a house fire', () => {
     duskOf(sim, 11);
     strand(sim, 0);
     lateNightOf(sim, 11);
-    expect(states(sim)).toEqual([VillagerState.GoingIn, VillagerState.Inside]);
+    expect(states(sim)).toEqual([VillagerState.ShutOut, VillagerState.Inside]);
     expect(sim.stores.burning[house]).toBe(1);
     expect(cold(sim)).toEqual([0, 0]);
     step(sim);
