@@ -17,10 +17,11 @@ import { jobOf } from '../src/sim/jobs';
 import { TileKind, type TileMap, tileAt, walkable } from '../src/sim/map';
 import { campTile } from '../src/sim/camp';
 import { generateMap } from '../src/sim/mapgen';
-import { Claim, MAX_SITES, SiteState, SiteSwitch } from '../src/sim/orders';
+import { Claim, MAX_SITES, SiteState, SiteSwitch, switchedOn } from '../src/sim/orders';
 import { CLEAR_OF, MAX_MONSTERS, MonsterState, strayTiles } from '../src/sim/monsters';
 import { type Readiness, readinessOf } from '../src/sim/readiness';
 import { BENCHMARK_POPULATION, type Population, type Sim, type StartingHousehold, type StartingSettler, type Tally, applyCommand, createSim, step } from '../src/sim/sim';
+import { MAX_SQUADS, PostKind, SquadKind } from '../src/sim/squads';
 import { SUPPLYING } from '../src/sim/supplying';
 import { NO_HOME } from '../src/sim/households';
 import { STOCKING } from '../src/sim/stocking';
@@ -173,6 +174,12 @@ const NIGHT_WARMUP = WINTER.warmupTicks + TICKS_PER_DAY - dawnTick('Winter');
  * tile, so the bench times the command with its step and the tick in which the gate's tile closes. `--no-gates` makes none.
  */
 const NIGHT_GATES = process.argv.includes('--no-gates') ? null : { beforeDusk: 600, close: 200, open: 800 };
+/**
+ * In the tick the bell rings, the player posts the levy's squads in the order they formed: the first three at the north,
+ * east and south gates, then one at each third finished segment of the ring that is no gate, in ring order, until the
+ * ring or the squads run out. The rest stay at the camp. The bench times the posts with the bell's call. `--no-squads` posts none.
+ */
+const NIGHT_SQUADS = !process.argv.includes('--no-squads');
 /** The youngest and the oldest age of the settlement in its later years, every age between as likely as another. */
 const AGES = { youngest: 16, oldest: 75 };
 /**
@@ -588,6 +595,54 @@ function makeGates(sim: Sim, size: number): number[] {
     gates.push(best);
   }
   return gates;
+}
+
+/**
+ * The tile of every third finished segment of the ring that is no gate, in ring order: from its north-west corner east
+ * along the north side, down the east, west along the south and up the west, as `setUp` lays it.
+ */
+function sectionTiles(sim: Sim, size: number): number[] {
+  if (PALISADE_RING === 0) return [];
+  const { orders } = sim;
+  const cx = orders.camp % size;
+  const cy = Math.floor(orders.camp / size);
+  const r = PALISADE_RING;
+  const ring: number[] = [];
+  for (let x = cx - r; x <= cx + r; x++) ring.push((cy - r) * size + x);
+  for (let y = cy - r + 1; y <= cy + r; y++) ring.push(y * size + cx + r);
+  for (let x = cx + r - 1; x >= cx - r; x--) ring.push((cy + r) * size + x);
+  for (let y = cy + r - 1; y > cy - r; y--) ring.push(y * size + cx - r);
+  const finished = ring.filter((tile) => {
+    const slot = orders.siteOf[tile]!;
+    return slot >= 0 && orders.sites.kind[slot] === Building.Palisade && orders.sites.state[slot] === SiteState.Built && !switchedOn(orders, slot, SiteSwitch.Gate);
+  });
+  return finished.filter((_, index) => index % 3 === 0);
+}
+
+/** The posts of the squads at the bell: how many formed, how many were posted of each kind, how many men got a tile, and what the posts' calls took. */
+interface SquadPosts {
+  formed: number;
+  readonly posted: Record<PostKind, number>;
+  tiles: number;
+  ms: number;
+}
+
+/** Posts the levy's squads, as `NIGHT_SQUADS` says, at the tiles of `gates` and then of `sections`, and counts the posts into `posts`. */
+function postSquads(sim: Sim, size: number, gates: readonly number[], sections: readonly number[], posts: SquadPosts): void {
+  const { squads } = sim;
+  const rows: number[] = [];
+  for (let row = 0; row < MAX_SQUADS; row++) if (squads.kind[row] === SquadKind.Levy) rows.push(row);
+  rows.sort((a, b) => squads.number[a]! - squads.number[b]!);
+  posts.formed = rows.length;
+  const tiles = [...gates.filter((slot) => slot >= 0).map((slot) => siteTile(sim, slot)), ...sections];
+  const start = performance.now();
+  for (let index = 0; index < rows.length && index < tiles.length; index++) {
+    const outcome = applyCommand(sim, { kind: 'postSquad', squad: rows[index]!, x: tiles[index]! % size, y: Math.floor(tiles[index]! / size) });
+    if (outcome?.order !== 'post') continue;
+    posts.posted[outcome.post]++;
+    posts.tiles += outcome.tiles;
+  }
+  posts.ms = performance.now() - start;
 }
 
 /** The lowest slot of a finished palisade segment, or -1. */
@@ -1081,6 +1136,7 @@ function measureNight(): boolean {
   let worstFighting = 0;
   let bell = -1;
   let bellCallMs = 0;
+  const squadPosts: SquadPosts = { formed: 0, posted: { [PostKind.None]: 0, [PostKind.Gate]: 0, [PostKind.Gap]: 0, [PostKind.Section]: 0, [PostKind.Ground]: 0 }, tiles: 0, ms: 0 };
   const levyAt = { bell: { men: 0, armed: 0 }, dawn: { men: 0, armed: 0 } };
   const broke = new Uint8Array(MAX_MONSTERS);
   const breaking = { ticks: 0, worst: 0 };
@@ -1091,12 +1147,14 @@ function measureNight(): boolean {
   for (let tick = 0; tick < measured; tick++) {
     const ringing = bell < 0 && monsters.alarmAt >= 0;
     const switching = shutGate >= 0 && (tick === NIGHT_GATES!.close || tick === NIGHT_GATES!.open);
+    const sections = ringing && NIGHT_SQUADS ? sectionTiles(sim, size) : [];
     const callStart = performance.now();
     if (switching) applyCommand(sim, { kind: 'setSwitch', slot: shutGate, switch: SiteSwitch.Closed, on: tick === NIGHT_GATES!.close });
     const switchMs = performance.now() - callStart;
     const gateKind = shutGate >= 0 ? sim.map.kinds[siteTile(sim, shutGate)] : -1;
     if (ringing) {
       applyCommand(sim, { kind: 'ringBell' });
+      if (NIGHT_SQUADS) postSquads(sim, size, gates, sections, squadPosts);
       bell = sim.tick;
       bellCallMs = performance.now() - callStart;
       levyAt.bell = { men: sim.levy.men, armed: sim.levy.armed };
@@ -1192,7 +1250,11 @@ function measureNight(): boolean {
   console.log(`  the dusk the shamblers come out at, tick ${dusk}: its own tick ${ms(at(dusk))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(0))}`);
   console.log(
     `  the bell at the alarm, before the step of tick ${bell}: the call ${ms(bellCallMs)}, with its step ${ms(at(bell))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(bell - dusk))}; ` +
-      `the levy: ${levyAt.bell.men} men called, ${levyAt.bell.armed} of them holding a spear then, ${levyAt.dawn.men} at the dawn with ${levyAt.dawn.armed} spears, ${sim.levy.men} at the end with ${sim.levy.armed}; the huts held ${hutSpears} spears at the dusk and ${spearsHeld(sim)} at the end, and ${spearsOnGround(sim)} lie on the ground`,
+      `the levy: ${levyAt.bell.men} men called, ${levyAt.bell.armed} of them holding a spear then, ${levyAt.dawn.men} at the dawn with ${levyAt.dawn.armed} spears, ${sim.levy.men} at the end with ${sim.levy.armed}; the huts held ${hutSpears} spears at the dusk and ${spearsHeld(sim)} at the end, and ${spearsOnGround(sim)} lie on the ground; ` +
+      (NIGHT_SQUADS
+        ? `the squads: ${squadPosts.formed} formed, ${squadPosts.posted[PostKind.Gate]} posted at gates, ${squadPosts.posted[PostKind.Section]} at sections, ${squadPosts.posted[PostKind.Gap]} at gaps, ${squadPosts.posted[PostKind.Ground]} on open ground, ` +
+          `${squadPosts.formed - squadPosts.posted[PostKind.Gate] - squadPosts.posted[PostKind.Section] - squadPosts.posted[PostKind.Gap] - squadPosts.posted[PostKind.Ground]} left at the camp, ${squadPosts.tiles} men got a tile; the posts' calls ${ms(squadPosts.ms)}, within the bell's call`
+        : 'the squads: none posted'),
   );
   console.log(`  the dawn they turn back at, tick ${dawn}: its own tick ${ms(at(dawn))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(dawn - dusk))}`);
   console.log(`  the tick the last of them fell, ${fellAt}, ${fellAt - dawn} ticks after the dawn: ${ms(fallTick)}`);
