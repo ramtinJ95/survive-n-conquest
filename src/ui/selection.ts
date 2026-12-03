@@ -129,6 +129,8 @@ interface Button<S> {
   readonly name: string | ((facts: Facts, selection: S) => string);
   /** True while a press would change nothing, as at either end of a range. */
   readonly disabled?: (facts: Facts, selection: S) => boolean;
+  /** Whether the button shows. A button without it always does. */
+  readonly shows?: (facts: Facts, selection: S) => boolean;
   /** The command a press sends to the simulation. */
   readonly press: (facts: Facts, selection: S) => Command;
 }
@@ -1072,7 +1074,7 @@ function show<K extends PanelKind>(panels: Panels, kind: K, selection: PanelSele
       label,
       value: read(facts, selection),
       ...(buttons && {
-        buttons: buttons.map(({ text, name, disabled, press }) => ({
+        buttons: buttons.filter(({ shows }) => shows?.(facts, selection) ?? true).map(({ text, name, disabled, press }) => ({
           text: typeof text === 'string' ? text : text(facts, selection),
           name: typeof name === 'string' ? name : name(facts, selection),
           disabled: disabled?.(facts, selection) ?? false,
@@ -1194,7 +1196,7 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
       return;
     }
     text = readPanel(selection, known, panels);
-    const layout = [text.kind, ...text.rows.map(({ label }) => label)].join('|');
+    const layout = [text.kind, ...text.rows.map(({ label, buttons = [] }) => `${label}:${buttons.length}`)].join('|');
     if (layout !== shown) {
       shown = layout;
       values = text.rows.map(() => document.createElement('span'));
