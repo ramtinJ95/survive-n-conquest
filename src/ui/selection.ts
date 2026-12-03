@@ -4,7 +4,7 @@ import type { MarkPlace, createSelectionMark } from '../render/selectionMark';
 import { GROWN_AGE, WORK_AGE } from '../sim/aging';
 import { AnimalState } from '../sim/animals';
 import { BUILDING } from '../sim/building';
-import { BUILDINGS, Building, type BuildingName, Job, SEGMENT_HEALTH, jobAt, kindOf, siteMidX, siteMidY, withinReach } from '../sim/buildings';
+import { BUILDINGS, Building, type BuildingName, Job, SEGMENT_HEALTH, jobAt, kindOf, siteMidX, siteMidY, siteX0, siteY0, withinReach } from '../sim/buildings';
 import { SEASONS, TICKS_PER_DAY, dateAt, seasonIndexAt, tickOfDay, tickOfSeason } from '../sim/calendar';
 import { isNight } from '../sim/daylight';
 import { CAMP_RADIUS, underCamp } from '../sim/camp';
@@ -370,7 +370,26 @@ export const ROW_WORDS = {
   health: (health: number) => `${health} of ${VILLAGER_HEALTH}, wounded`,
   segment: { built: 'Built', health: (health: number) => `${health} of ${SEGMENT_HEALTH}` },
   removeButton: { text: 'Remove', name: 'Remove the segment' },
+  gate: { no: 'No', yes: 'Yes', closing: 'No, closing' },
+  gateButton: { make: { text: 'Make', name: 'Make a gate' }, wallUp: { text: 'Wall up', name: 'Wall up the gate' } },
+  doors: { open: 'Open', closing: 'Closing', closed: 'Closed' },
+  doorsButton: { close: { text: 'Close', name: 'Close the gate' }, open: { text: 'Open', name: 'Open the gate' } },
 } as const;
+
+/**
+ * A palisade segment's gate as the player reads it, from its switches and its tile: none, open while the player wants
+ * it open, closing while its tile still lets settlers through after the player closed it or turned its Gate switch off,
+ * and closed. The simulation closes the tile only once nobody stands on it.
+ */
+export const GateState = { None: 0, Open: 1, Closing: 2, Closed: 3 } as const;
+export type GateState = (typeof GateState)[keyof typeof GateState];
+
+export function gateState({ map, orders }: Pick<Facts, 'map' | 'orders'>, slot: number): GateState {
+  const passable = map.kinds[siteY0(orders.sites, slot) * map.size + siteX0(orders.sites, slot)] === TileKind.Gate;
+  if (!switchedOn(orders, slot, SiteSwitch.Gate)) return passable ? GateState.Closing : GateState.None;
+  if (!switchedOn(orders, slot, SiteSwitch.Closed)) return GateState.Open;
+  return passable ? GateState.Closing : GateState.Closed;
+}
 
 const FIELD_STATE_WORDS: Readonly<Record<FieldState, string>> = {
   [FieldState.Bare]: 'bare',
@@ -585,12 +604,14 @@ export const LEVY_WORDS = {
   marching: 'Levied, walking to the camp',
   standing: 'Levied, standing at the camp',
   fighting: 'Levied, fighting a shambler',
+  shutOut: 'Levied, shut out by a closed gate',
 } as const;
 
 /** A levied man stands at the camp once he is on its disc, and walks back to it from the levy's ground after a fight. */
 function levyDoing({ map, camp, frame }: Facts, id: number): string {
   if (frame.tasks[id] === ARMING_TASK) return LEVY_WORDS.arming;
   if (frame.states[id] === VillagerState.Fighting) return LEVY_WORDS.fighting;
+  if (frame.states[id] === VillagerState.ShutOut) return LEVY_WORDS.shutOut;
   if (frame.states[id] !== VillagerState.Standing) return LEVY_WORDS.marching;
   const dx = frame.villagers[id * 2]! - ((camp % map.size) + 0.5);
   const dy = frame.villagers[id * 2 + 1]! - (Math.floor(camp / map.size) + 0.5);
@@ -605,6 +626,7 @@ export const STATE_WORDS: Partial<Readonly<Record<VillagerState, string>>> = {
   [VillagerState.Inside]: 'At home',
   [VillagerState.Fighting]: 'Fighting a shambler',
   [VillagerState.Fleeing]: 'Keeping away from a shambler',
+  [VillagerState.ShutOut]: 'Shut out by a closed gate',
 };
 
 /** What a villager is doing, in words. A dead one says what it died of, and at what age. */
@@ -866,6 +888,18 @@ function workplacePanel(building: Building, note: string, rows: readonly Row<Bui
   };
 }
 
+const isGate = ({ orders }: Pick<Facts, 'orders'>, slot: number) => switchedOn(orders, slot, SiteSwitch.Gate);
+const closedByPlayer = ({ orders }: Pick<Facts, 'orders'>, slot: number) => switchedOn(orders, slot, SiteSwitch.Closed);
+/** The Gate switch's button, by what a press turns the segment to. */
+const gateButton = (facts: Facts, slot: number) => (isGate(facts, slot) ? ROW_WORDS.gateButton.wallUp : ROW_WORDS.gateButton.make);
+/** The Closed switch's button, by what a press turns the gate to. */
+const doorsButton = (facts: Facts, slot: number) => (closedByPlayer(facts, slot) ? ROW_WORDS.doorsButton.open : ROW_WORDS.doorsButton.close);
+const DOORS_WORDS: Readonly<Record<Exclude<GateState, typeof GateState.None>, string>> = {
+  [GateState.Open]: ROW_WORDS.doors.open,
+  [GateState.Closing]: ROW_WORDS.doors.closing,
+  [GateState.Closed]: ROW_WORDS.doors.closed,
+};
+
 /** Every panel. A row or a control added here shows in the panel of its kind. */
 export const PANELS: Panels = {
   villager: {
@@ -967,6 +1001,32 @@ export const PANELS: Panels = {
         label: 'Segment',
         read: () => ROW_WORDS.segment.built,
         buttons: [{ text: ROW_WORDS.removeButton.text, name: ROW_WORDS.removeButton.name, press: (_facts, { slot }) => ({ kind: 'removeSegment', slot }) }],
+      },
+      {
+        label: 'Gate',
+        read: (facts, { slot }) => {
+          if (isGate(facts, slot)) return ROW_WORDS.gate.yes;
+          return gateState(facts, slot) === GateState.Closing ? ROW_WORDS.gate.closing : ROW_WORDS.gate.no;
+        },
+        buttons: [
+          {
+            text: (facts, { slot }) => gateButton(facts, slot).text,
+            name: (facts, { slot }) => gateButton(facts, slot).name,
+            press: (facts, { slot }) => ({ kind: 'setSwitch', slot, switch: SiteSwitch.Gate, on: !isGate(facts, slot) }),
+          },
+        ],
+      },
+      {
+        label: 'Doors',
+        shows: (facts, { slot }) => isGate(facts, slot),
+        read: (facts, { slot }) => DOORS_WORDS[gateState(facts, slot) as Exclude<GateState, typeof GateState.None>],
+        buttons: [
+          {
+            text: (facts, { slot }) => doorsButton(facts, slot).text,
+            name: (facts, { slot }) => doorsButton(facts, slot).name,
+            press: (facts, { slot }) => ({ kind: 'setSwitch', slot, switch: SiteSwitch.Closed, on: !closedByPlayer(facts, slot) }),
+          },
+        ],
       },
       { label: 'Health', read: ({ orders }, { slot }) => ROW_WORDS.segment.health(orders.sites.health[slot]!) },
     ],
