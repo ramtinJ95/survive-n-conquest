@@ -30,7 +30,7 @@ import { at, mapFrom } from '../sim/testMaps';
 import { die } from '../sim/villagers';
 import { Cause, NO_TASK, VillagerState } from '../sim/villagerState';
 import { Stop } from '../sim/workshops';
-import { type Facts, OLDER_AGE, type Selection, clickSelection, keepSelection, markPlace, ordinal, postCommand, readPanel } from './selection';
+import { type Facts, OLDER_AGE, type Selection, clickSelection, keepSelection, lineOf, markPlace, ordinal, postCommand, readPanel } from './selection';
 import { DAYLIGHT_TICKS, MonsterState, SHAMBLER_HEALTH } from '../sim/monsters';
 import { jobCounts } from './stockpiles';
 
@@ -1622,7 +1622,11 @@ describe("a squad's selection and panel", () => {
     const settlerDoing = () => settler(factsOf(sim), man);
     const x = sim.camp % sim.map.size;
     const y = Math.floor(sim.camp / sim.map.size) + 8;
+    expect(lineOf(squad, factsOf(sim)), 'a squad with no post marks no line').toBeNull();
     expect(applyCommand(sim, { kind: 'postSquad', squad: 0, x, y })).toMatchObject({ ok: true, post: PostKind.Ground, tiles: 6 });
+    expect(Array.from(lineOf(squad, factsOf(sim))!)).toEqual(Array.from(sim.squads.tiles.subarray(0, 6)));
+    expect(lineOf(squad, factsOf(sim))).toContain(y * sim.map.size + x);
+    expect(lineOf({ kind: 'villager', id: man }, factsOf(sim))).toBeNull();
     step(sim);
     expect(rows(sim, squad)).toMatchObject({ Post: 'Open ground', Doing: 'Walking to its post' });
     expect(settlerDoing()).toBe('Levied, walking to his post');

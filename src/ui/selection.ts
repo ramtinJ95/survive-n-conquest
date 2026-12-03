@@ -1238,6 +1238,12 @@ export function readPanel(selection: Selection, facts: Facts, panels: Panels = P
   }
 }
 
+/** The tiles a selected squad's line holds, one per place, -1 for a place with none, or null while no posted squad is selected. */
+export function lineOf(selection: Selection | null, { frame }: Facts): Int32Array | null {
+  if (selection?.kind !== 'squad' || frame.squadPosts[selection.squad] === PostKind.None) return null;
+  return frame.squadTiles.subarray(selection.squad * SQUAD_MEN, (selection.squad + 1) * SQUAD_MEN);
+}
+
 /** The ring around a building clears the corners of its footprint by this much, in tiles. */
 const MARK_CLEARANCE = 0.18;
 
@@ -1427,10 +1433,11 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
       frame = data;
       refresh();
     },
-    /** Moves the mark onto the selection, as a settler walks. Call once a frame, after the camera moved and before the scene renders. */
+    /** Moves the mark onto the selection, as a settler walks, and onto a selected squad's line. Call once a frame, after the camera moved and before the scene renders. */
     follow() {
       const known = facts();
       mark.show(selection && known ? markPlace(selection, known) : null, camera, canvas.clientHeight);
+      mark.showLine(known ? lineOf(selection, known) : null, camera, canvas.clientHeight);
     },
   };
 }
