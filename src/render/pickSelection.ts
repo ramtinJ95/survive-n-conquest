@@ -7,9 +7,13 @@ import { MAX_SITES, type Orders, SiteState } from '../sim/orders';
 import { MonsterState } from '../sim/monsters';
 import { VillagerState } from '../sim/villagerState';
 
-/** What the player can select. A building is a site or a finished building, by its slot in the sites table and its anchor tile. */
+/**
+ * What the player can select. A building is a site or a finished building, by its slot in the sites table and its
+ * anchor tile. A squad is its row in the squad table, by the man the click picked it with.
+ */
 export type Selection =
   | { readonly kind: 'villager'; readonly id: number }
+  | { readonly kind: 'squad'; readonly squad: number; readonly id: number }
   | { readonly kind: 'shambler'; readonly row: number }
   | { readonly kind: 'building'; readonly slot: number; readonly anchor: number }
   | { readonly kind: 'camp' };
