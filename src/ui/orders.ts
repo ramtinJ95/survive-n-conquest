@@ -609,7 +609,7 @@ export function mountOrders(
     const changed = data.orders.claims.length > 0 || data.orders.sites.length > 0;
     if (data.outcome) {
       const result: OrderOutcome = data.outcome;
-      if (result.ok && (sent?.kind === 'place' || sent?.kind === 'palisade')) placed = hovered;
+      if (result.ok && result.order !== 'post' && (sent?.kind === 'place' || sent?.kind === 'palisade')) placed = hovered;
       const text = outcomeWords(map, orders, result, sent);
       outcome = { text, refused: !result.ok, until: performance.now() + OUTCOME_MS };
       window.clearTimeout(outcomeTimer);

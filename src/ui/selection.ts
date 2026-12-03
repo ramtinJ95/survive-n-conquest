@@ -1,4 +1,5 @@
 import type { PerspectiveCamera } from 'three';
+import { type PickedTile, createPicker } from '../render/pick';
 import { type Selection, pickSelection } from '../render/pickSelection';
 import type { MarkPlace, createSelectionMark } from '../render/selectionMark';
 import { GROWN_AGE, WORK_AGE } from '../sim/aging';
@@ -1262,6 +1263,11 @@ export function markPlace(selection: Selection, { map, orders, camp, frame }: Fa
   }
 }
 
+/** The order a right-click on a tile gives while a squad is selected: post it there. Off the map, or with no squad selected, none. */
+export function postCommand(selection: Selection | null, tile: PickedTile): Command | null {
+  return selection?.kind === 'squad' && tile.onMap ? { kind: 'postSquad', squad: selection.squad, x: tile.x, y: tile.y } : null;
+}
+
 /** The most a press may travel, in pixels, and still count as a click rather than a drag of the camera. */
 const CLICK_TRAVEL_PX = 5;
 
@@ -1284,13 +1290,17 @@ interface SelectionSetup {
   readonly panels?: Panels;
 }
 
+const MAIN_BUTTON = 0;
+const SECONDARY_BUTTON = 2;
+
 /**
  * Lets the player select a settler, a shambler, a building, or the camp with a click while
  * no order tool is active, rings it on the map, and says in a panel what it is
  * and what it is doing. A click on bare ground, the close button, or Escape
- * clears the selection.
+ * clears the selection. A right-click on a tile posts a selected squad there.
  */
 export function mountSelection(root: HTMLElement, { map, orders, fields, camp, canvas, camera, mark, mainButtonPans, send, panels = PANELS }: SelectionSetup) {
+  const pick = createPicker(map, camera);
   const panel = document.createElement('section');
   panel.className = 'selection';
   panel.setAttribute('role', 'region');
@@ -1377,9 +1387,10 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
   close.addEventListener('mousedown', (event) => event.preventDefault());
   close.addEventListener('click', () => select(null));
 
-  let press: { pointer: number; x: number; y: number; travel: number } | null = null;
+  let press: { pointer: number; button: number; x: number; y: number; travel: number } | null = null;
   canvas.addEventListener('pointerdown', (event) => {
-    press = event.button === 0 && mainButtonPans() ? { pointer: event.pointerId, x: event.clientX, y: event.clientY, travel: 0 } : null;
+    const counts = event.button === MAIN_BUTTON || (event.button === SECONDARY_BUTTON && selection?.kind === 'squad');
+    press = counts && mainButtonPans() ? { pointer: event.pointerId, button: event.button, x: event.clientX, y: event.clientY, travel: 0 } : null;
   });
   canvas.addEventListener('pointermove', (event) => {
     if (press?.pointer !== event.pointerId) return;
@@ -1390,9 +1401,14 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
   canvas.addEventListener('pointerup', (event) => {
     const pressed = press;
     press = null;
-    if (event.button !== 0 || pressed?.pointer !== event.pointerId || !mainButtonPans() || !frame) return;
+    if (pressed?.pointer !== event.pointerId || event.button !== pressed.button || !mainButtonPans() || !frame) return;
     const travel = pressed.travel + Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y);
     if (travel > CLICK_TRAVEL_PX) return;
+    if (event.button === SECONDARY_BUTTON) {
+      const command = postCommand(selection, pick(event.clientX, event.clientY, canvas.clientWidth, canvas.clientHeight));
+      if (command) send(command);
+      return;
+    }
     const scene = { map, orders, camp, villagers: frame.villagers, states: frame.states, monsters: frame.monsters, monsterStates: frame.monsterStates };
     select(clickSelection(pickSelection(scene, camera, event.clientX, event.clientY, canvas.clientWidth, canvas.clientHeight), selection, frame.squads));
   });

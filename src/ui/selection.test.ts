@@ -30,7 +30,7 @@ import { at, mapFrom } from '../sim/testMaps';
 import { die } from '../sim/villagers';
 import { Cause, NO_TASK, VillagerState } from '../sim/villagerState';
 import { Stop } from '../sim/workshops';
-import { type Facts, OLDER_AGE, type Selection, clickSelection, keepSelection, markPlace, ordinal, readPanel } from './selection';
+import { type Facts, OLDER_AGE, type Selection, clickSelection, keepSelection, markPlace, ordinal, postCommand, readPanel } from './selection';
 import { DAYLIGHT_TICKS, MonsterState, SHAMBLER_HEALTH } from '../sim/monsters';
 import { jobCounts } from './stockpiles';
 
@@ -1640,6 +1640,14 @@ describe("a squad's selection and panel", () => {
     expect(applyCommand(sim, press)).toMatchObject({ ok: true, post: PostKind.None });
     expect(rows(sim, squad)).toMatchObject({ Post: 'None, at the camp', Doing: 'Walking to the camp' });
     expect(settlerDoing()).toBe('Levied, walking to the camp');
+  });
+
+  it('posts the selected squad at the tile a right-click is on, and gives no order off the map or with no squad selected', () => {
+    const squad: Selection = { kind: 'squad', squad: 3, id: 7 };
+    expect(postCommand(squad, { x: 12, y: 30, onMap: true })).toEqual({ kind: 'postSquad', squad: 3, x: 12, y: 30 });
+    expect(postCommand(squad, { x: 0, y: 30, onMap: false })).toBeNull();
+    expect(postCommand({ kind: 'villager', id: 7 }, { x: 12, y: 30, onMap: true })).toBeNull();
+    expect(postCommand(null, { x: 12, y: 30, onMap: true })).toBeNull();
   });
 
   it('names each post', () => {
