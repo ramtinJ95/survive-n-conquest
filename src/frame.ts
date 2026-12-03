@@ -5,6 +5,7 @@ import { type Readiness, readinessOf } from './sim/readiness';
 import type { Side } from './sim/monsters';
 import { MAX_SITES, type OrderChanges, type OrderOutcome, takeOrderChanges } from './sim/orders';
 import type { Sim, Speed } from './sim/sim';
+import { SQUAD_MEN, SquadKind, type Squads } from './sim/squads';
 import { takeTileChanges } from './sim/tileChanges';
 import type { Villagers } from './sim/villagers';
 
@@ -86,6 +87,17 @@ export interface SimFrame extends ClockSnapshot {
   readonly leaves: Uint8Array;
   /** The `Good` each villager fights with in id order, `Good.Spear` or `Good.None`. */
   readonly weapons: Uint8Array;
+  /** The row of the squad each villager serves in, in id order, or -1. */
+  readonly squads: Int16Array;
+  /** One `SquadKind` per row of the squad table up to the highest that holds a squad. */
+  readonly squadKinds: Uint8Array;
+  /** The number of each squad row among the levy's squads of this bell, from 1. */
+  readonly squadNumbers: Uint16Array;
+  /** One `PostKind` per squad row. */
+  readonly squadPosts: Uint8Array;
+  /** `SQUAD_MEN` entries per squad row, one per place: the villager in it, or -1, and the tile of the line it holds, or -1. */
+  readonly squadMen: Int32Array;
+  readonly squadTiles: Int32Array;
   /** The levied men, and those of them who hold a spear, while the levy stands, or 0. */
   readonly levyMen: number;
   readonly levyArmed: number;
@@ -166,6 +178,13 @@ function couplesOf({ households }: Sim): Int32Array {
   return couples;
 }
 
+/** The rows of the squad table up to the highest that holds a squad. */
+function squadRows({ kind }: Squads): number {
+  let rows = kind.length;
+  while (rows > 0 && kind[rows - 1] === SquadKind.Free) rows--;
+  return rows;
+}
+
 function workshopHeldOf({ orders, stores }: Sim): Uint16Array {
   const held = new Uint16Array(MAX_SITES);
   for (let i = 0; i < stores.workshopCount; i++) {
@@ -183,6 +202,8 @@ function workshopHeldOf({ orders, stores }: Sim): Uint16Array {
 export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: SimFrame; readonly transfer: Transferable[] } {
   const { villagers } = sim;
   const { count } = villagers;
+  const { squads } = sim;
+  const rows = squadRows(squads);
   const frame = {
     tick: sim.tick,
     speed: sim.speed,
@@ -223,6 +244,12 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     worn: villagers.worn.slice(0, count),
     leaves: villagers.leave.slice(0, count),
     weapons: villagers.weapon.slice(0, count),
+    squads: villagers.squad.slice(0, count),
+    squadKinds: squads.kind.slice(0, rows),
+    squadNumbers: squads.number.slice(0, rows),
+    squadPosts: squads.post.slice(0, rows),
+    squadMen: squads.men.slice(0, rows * SQUAD_MEN),
+    squadTiles: squads.tiles.slice(0, rows * SQUAD_MEN),
     causes: villagers.cause.slice(0, count),
     ages: agesOf(villagers, sim.tick),
     bornThisYear: sim.thisYear.born,
@@ -281,6 +308,12 @@ export function frameOf(sim: Sim, outcome?: OrderOutcome): { readonly frame: Sim
     frame.worn,
     frame.leaves,
     frame.weapons,
+    frame.squads,
+    frame.squadKinds,
+    frame.squadNumbers,
+    frame.squadPosts,
+    frame.squadMen,
+    frame.squadTiles,
     frame.causes,
     frame.ages,
     frame.workplaceBroughtIn,
