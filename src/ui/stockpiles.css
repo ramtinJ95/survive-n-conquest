@@ -34,10 +34,21 @@
   text-align: right;
 }
 
-/* At 960 by 540 the tallest selection panel, a wounded settler's, starts at 231 px. The Spears in huts row and the Levied men row, which shows while the levy stands, would push this panel past it. */
-@media (max-height: 560px) {
+/*
+ * The tallest selection panel, a wounded settler's, starts at 231 px at 960 by 540 and at 291 px at 960 by 600. The
+ * Spears in huts row, and the Palisade segments, Gates and Levied men rows, which show while one stands, would push
+ * this panel past it.
+ */
+@media (max-height: 620px) {
   .stockpiles {
     line-height: 1.15;
+  }
+}
+
+@media (max-height: 560px) {
+  .stockpiles {
+    padding-block: 6px;
+    line-height: 1.05;
   }
 }
 
