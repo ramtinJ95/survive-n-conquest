@@ -3,8 +3,8 @@ import { GROWN_AGE, ageAt } from './aging';
 import { nearestDoor } from './buildings';
 import { TICKS_PER_SECOND } from './calendar';
 import { CAMP_RADIUS } from './camp';
-import { LEVY_GROUND, NEVER_STRUCK, VILLAGER_HEALTH, campFoe, regionOf, villagerBlow } from './combat';
-import { isColdNight } from './daylight';
+import { LEVY_GROUND, NEVER_STRUCK, VILLAGER_HEALTH, campFoe, villagerBlow } from './combat';
+import { isColdNight, isNight } from './daylight';
 import { EATING, wantsMeal } from './eating';
 import type { FlowField } from './flowField';
 import { Good, putDown, putDownHeld } from './goods';
@@ -476,10 +476,52 @@ function atNight(state: number): boolean {
   return state === VillagerState.GoingToCamp || atCamp(state) || state === VillagerState.GoingIn || state === VillagerState.Inside || state === VillagerState.ShutOut;
 }
 
-/** The region, by `regionOf`, of the land a shut-out villager stands on, for `onDoorLand`. */
+/**
+ * The number of the region of the land settlers walk, open gates included, that holds a walkable tile, filled by side
+ * steps, which reach what walks reach, since a walk cuts a corner only past two walkable tiles. Fills made before the
+ * settlers' field last changed, as every change of what they walk changes it, no longer count.
+ */
+function landOf(sim: Sim, tile: number): number {
+  const { map, flow, landRegions: regions } = sim;
+  const { region, queue } = regions;
+  if (regions.changes !== flow.changes) {
+    regions.first = regions.next;
+    regions.changes = flow.changes;
+  }
+  if (region[tile]! >= regions.first) return region[tile]!;
+  const { size } = map;
+  const fill = regions.next++;
+  region[tile] = fill;
+  queue[0] = tile;
+  for (let head = 0, tail = 1; head < tail; head++) {
+    const at = queue[head]!;
+    const x = at % size;
+    const y = (at - x) / size;
+    for (let side = 0; side < 4; side++) {
+      const near = sideOf(size, x, y, side);
+      if (near < 0 || region[near] === fill || !walkable(map, near)) continue;
+      region[near] = fill;
+      queue[tail++] = near;
+    }
+  }
+  return fill;
+}
+
+/** The region, by `landOf`, of the land a shut-out villager stands on, for `onDoorLand`. */
 let doorLand = 0;
 /** Whether a door tile lies on the land of `doorLand`, which the villager walks without the settlers' field. */
-const onDoorLand = (sim: Sim, tile: number) => walkable(sim.map, tile) && regionOf(sim, tile) === doorLand;
+const onDoorLand = (sim: Sim, tile: number) => walkable(sim.map, tile) && landOf(sim, tile) === doorLand;
+
+/**
+ * The door of the villager's house that he goes in by: the nearest with a walk to the camp, or for one that closed
+ * gates shut out, the nearest on the land he stands on. -1 when none is.
+ */
+function doorFor(sim: Sim, id: number, home: number): number {
+  const { map, villagers } = sim;
+  if (walksHome(sim, id)) return nearestDoor(sim, home, villagers.x[id]!, villagers.y[id]!);
+  doorLand = landOf(sim, tileAt(map, villagers.x[id]!, villagers.y[id]!));
+  return nearestDoor(sim, home, villagers.x[id]!, villagers.y[id]!, onDoorLand);
+}
 
 /** Whether the villager goes in to a door on land that closed gates cut off from the camp, as he stands on. */
 function goesInOutside(sim: Sim, id: number): boolean {
@@ -496,26 +538,20 @@ function goesInOutside(sim: Sim, id: number): boolean {
  * them, and otherwise waits at the wall.
  */
 export function nightfall(sim: Sim, id: number): void {
-  const { map, villagers } = sim;
+  const { villagers } = sim;
   endTask(sim, id);
   const home = houseOf(sim.households, villagers, id);
-  const walks = walksHome(sim, id);
-  if (!walks) {
-    // A house on his side of the closed gates still takes him in.
-    doorLand = regionOf(sim, tileAt(map, villagers.x[id]!, villagers.y[id]!));
-    const door = home === NO_HOME ? -1 : nearestDoor(sim, home, villagers.x[id]!, villagers.y[id]!, onDoorLand);
-    if (door < 0) {
-      shutOut(villagers, id);
-      return;
-    }
-    villagers.workTile[id] = door;
+  const door = home === NO_HOME ? -1 : doorFor(sim, id, home);
+  if (!walksHome(sim, id) && door < 0) {
+    shutOut(villagers, id);
+    return;
   }
   if (home === NO_HOME) {
     villagers.state[id] = VillagerState.GoingToCamp;
     return;
   }
   villagers.state[id] = VillagerState.GoingIn;
-  if (walks) villagers.workTile[id] = nearestDoor(sim, home, villagers.x[id]!, villagers.y[id]!);
+  villagers.workTile[id] = door;
   villagers.pathLength[id] = 0;
   villagers.pathCursor[id] = 0;
 }
@@ -531,6 +567,17 @@ function comeHome(sim: Sim, id: number, store: number): void {
   sim.villagers.judged[id] = 1;
   dine(sim, id, store);
   if (sim.villagers.state[id] !== VillagerState.Dead) judgeNight(sim, id, store);
+}
+
+/** Picks again the door of a villager going in who has none, and leaves one with neither a door nor a walk to the camp shut out. */
+function retryDoor(sim: Sim, id: number): void {
+  const home = houseOf(sim.households, sim.villagers, id);
+  const door = home === NO_HOME ? -1 : doorFor(sim, id, home);
+  if (door >= 0) {
+    sim.villagers.workTile[id] = door;
+    sim.villagers.pathLength[id] = 0;
+    sim.villagers.pathCursor[id] = 0;
+  } else if (!walksHome(sim, id)) shutOut(sim.villagers, id);
 }
 
 /** Walks a villager going in toward its door, once it has planned its route on a think tick, and takes it inside there to its meal and its night. */
@@ -968,9 +1015,13 @@ export function moveVillagers(sim: Sim, night: boolean): void {
     }
     if (night) {
       const now = state[id]!;
-      if (!atNight(now) || (now === VillagerState.ShutOut && walksHome(sim, id))) nightfall(sim, id);
+      const thinks = id % THINK_GROUPS === group;
+      // One shut out by day chooses his night at the dusk too, and one going in with no door looks again on his think tick, as a gate may have opened.
+      const dusk = !isNight(sim.tick - 1);
+      if (!atNight(now) || (now === VillagerState.ShutOut && (dusk || walksHome(sim, id)))) nightfall(sim, id);
+      else if (now === VillagerState.GoingIn && thinks && sim.villagers.workTile[id] === -1) retryDoor(sim, id);
       else if ((now === VillagerState.GoingIn || now === VillagerState.GoingToCamp) && !walksHome(sim, id) && !goesInOutside(sim, id)) shutOut(sim.villagers, id);
-      if (state[id] === VillagerState.GoingIn) goIn(sim, id, id % THINK_GROUPS === group);
+      if (state[id] === VillagerState.GoingIn) goIn(sim, id, thinks);
       else if (state[id] === VillagerState.ShutOut) waitAtWall(sim, id);
       else if (state[id] !== VillagerState.Inside) goToCamp(sim, id);
       continue;

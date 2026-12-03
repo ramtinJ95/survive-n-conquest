@@ -272,6 +272,8 @@ export interface Sim {
   readonly gates: Gates;
   /** Scratch for the side rule of a shambler's victim. Not part of the simulation's state. */
   readonly regions: Regions;
+  /** The regions of the land settlers walk, open gates included, for a villager that closed gates shut out. */
+  readonly landRegions: Regions;
   readonly tileChanges: TileChanges;
   readonly villagers: Villagers;
   readonly households: Households;
@@ -380,6 +382,7 @@ export function createSim(source: TileMap, population: Population): Sim {
     segments,
     gates: createGates(),
     regions: createRegions(map.size * map.size),
+    landRegions: createRegions(map.size * map.size),
     tileChanges: createTileChanges(map.size * map.size),
     villagers,
     households,
