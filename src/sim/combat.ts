@@ -68,32 +68,65 @@ export function blowRange(blow: Blow): number {
 const Crossing = { None: 0, Gate: 1, Wall: 2 } as const;
 type Crossing = (typeof Crossing)[keyof typeof Crossing];
 
+/** What `over` gives once the way crossed a plain segment, a closed gate or a second gate. */
+const OVER_WALL = -2;
+
 /**
- * What the straight way from one point to another crosses of the palisade,
- * sampled every quarter tile as `clearWalkFenced` walks it, on the tiles
- * between the two end tiles. A step between two palisade tiles that touch at
- * a corner crosses them both, as a diagonal wall.
+ * The gate the way crossed so far after it crosses one more tile: `gate`, -1
+ * for none, on a tile that holds no palisade; the tile itself on the first
+ * gate; or `OVER_WALL`.
+ */
+function over(sim: Sim, tile: number, gate: number): number {
+  const { segments, orders } = sim;
+  if (segments[tile] !== 1) return gate;
+  return !switchedOn(orders, orders.siteOf[tile]!, SiteSwitch.Gate) || (gate >= 0 && gate !== tile) ? OVER_WALL : tile;
+}
+
+/**
+ * What the straight way from one point to another crosses of the palisade, on
+ * every tile it passes through between the two end tiles, visited in order
+ * across the grid. A way that passes exactly through the corner of four tiles
+ * crosses both tiles beside it, so it never slips between two palisade tiles
+ * that touch at a corner, as a diagonal wall.
  */
 function crossing(sim: Sim, ax: number, ay: number, bx: number, by: number): Crossing {
-  const { map, segments, orders } = sim;
-  const from = tileAt(map, ax, ay);
-  const to = tileAt(map, bx, by);
-  const steps = Math.ceil(Math.hypot(bx - ax, by - ay) * 4);
+  const { size } = sim.map;
+  const toX = Math.floor(bx);
+  const toY = Math.floor(by);
+  let x = Math.floor(ax);
+  let y = Math.floor(ay);
+  const from = y * size + x;
+  const to = toY * size + toX;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const stepX = dx > 0 ? 1 : -1;
+  const stepY = dy > 0 ? 1 : -1;
+  const acrossX = Math.abs(1 / dx);
+  const acrossY = Math.abs(1 / dy);
+  let nextX = dx === 0 ? Infinity : (dx > 0 ? x + 1 - ax : ax - x) * acrossX;
+  let nextY = dy === 0 ? Infinity : (dy > 0 ? y + 1 - ay : ay - y) * acrossY;
   let gate = -1;
-  let x = ax;
-  let y = ay;
-  for (let at = 1; at <= steps; at++) {
-    const nx = ax + ((bx - ax) * at) / steps;
-    const ny = ay + ((by - ay) * at) / steps;
-    if (Math.floor(nx) !== Math.floor(x) && Math.floor(ny) !== Math.floor(y) && segments[tileAt(map, nx, y)] === 1 && segments[tileAt(map, x, ny)] === 1) return Crossing.Wall;
-    x = nx;
-    y = ny;
-    const tile = tileAt(map, x, y);
-    if (tile === from || tile === to || segments[tile] !== 1) continue;
-    if (!switchedOn(orders, orders.siteOf[tile]!, SiteSwitch.Gate) || (gate >= 0 && gate !== tile)) return Crossing.Wall;
-    gate = tile;
+  while ((x !== toX || y !== toY) && gate !== OVER_WALL) {
+    const alongX = y === toY || (x !== toX && nextX < nextY);
+    const alongY = x === toX || (y !== toY && nextY < nextX);
+    if (!alongX && !alongY) {
+      const side = y * size + x + stepX;
+      const other = (y + stepY) * size + x;
+      if (side !== from && side !== to) gate = over(sim, side, gate);
+      if (other !== from && other !== to && gate !== OVER_WALL) gate = over(sim, other, gate);
+    }
+    if (!alongY) {
+      x += stepX;
+      nextX += acrossX;
+    }
+    if (!alongX) {
+      y += stepY;
+      nextY += acrossY;
+    }
+    const tile = y * size + x;
+    if (tile !== to && gate !== OVER_WALL) gate = over(sim, tile, gate);
   }
-  return gate < 0 ? Crossing.None : Crossing.Gate;
+  return gate === OVER_WALL ? Crossing.Wall : gate < 0 ? Crossing.None : Crossing.Gate;
 }
 
 /**

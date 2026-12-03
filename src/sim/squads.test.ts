@@ -536,6 +536,15 @@ describe('the reach across the palisade', () => {
     expect(across(cx + 2, cy - 7)).toEqual([false, false, false]);
   });
 
+  it('lets no blow across the corner of a plain segment that the straight way clips or passes through', () => {
+    const { sim } = openMap();
+    const clip = () => blowReaches(sim, 19.99, 14.1, 20.1, 13.99, BLOWS.fists);
+    const throughCorner = () => blowReaches(sim, 19.5, 14.5, 20.5, 13.5, BLOWS.spear);
+    expect([clip(), throughCorner()]).toEqual([true, true]);
+    standing(sim, 20, 14);
+    expect([clip(), throughCorner()]).toEqual([false, false]);
+  });
+
   it('answers as the plain reach does where no palisade tile stands between', () => {
     const { sim, cx, cy } = openMap();
     standing(sim, cx - 6, cy - 9, cx + 6, cy - 9);
