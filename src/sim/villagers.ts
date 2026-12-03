@@ -400,18 +400,57 @@ function play(sim: Sim, id: number, home: number, thinks: boolean): void {
  * Walks a levied man toward his foe: straight while nothing blocks the way,
  * and once a building or rock blocks it, along a route to the foe's tile,
  * planned on his think tick and planned again there once the foe has left
- * the tile the route ends on. A route walked to its end is dropped.
+ * the tile the route ends on. A route walked to its end is dropped. A posted
+ * man, whose tile of the line is `post`, never steps onto a gate but that
+ * tile: such a step is blocked, and a route over one is dropped, so where his
+ * shortest walk to the foe passes a gate he stands. A man at the camp passes
+ * -1 and walks through gates.
  */
-function closeIn(sim: Sim, id: number, foeX: number, foeY: number, thinks: boolean): void {
+function closeIn(sim: Sim, id: number, foeX: number, foeY: number, thinks: boolean, post = -1): void {
   const { map, villagers } = sim;
+  const x = villagers.x[id]!;
+  const y = villagers.y[id]!;
   if (villagers.pathLength[id] === 0) {
-    if (stepToward(map, villagers, id, foeX, foeY) || !thinks) return;
+    if ((stepToward(map, villagers, id, foeX, foeY) && offGates(sim, id, post, x, y)) || !thinks) return;
   } else if (!thinks || villagers.workTile[id] === tileAt(map, foeX, foeY)) {
-    if (!walkRoute(sim, id) || atWork(villagers, id)) villagers.pathLength[id] = 0;
+    const walked = walkRoute(sim, id);
+    if (!offGates(sim, id, post, x, y) || !walked || atWork(villagers, id)) villagers.pathLength[id] = 0;
     return;
   }
   villagers.workTile[id] = tileAt(map, foeX, foeY);
-  if (!planPath(sim, id, villagers.workTile[id]!) || !walkRoute(sim, id) || atWork(villagers, id)) villagers.pathLength[id] = 0;
+  if (!planPath(sim, id, villagers.workTile[id]!) || overGate(sim, id, post)) {
+    villagers.pathLength[id] = 0;
+    return;
+  }
+  const walked = walkRoute(sim, id);
+  if (!offGates(sim, id, post, x, y) || !walked || atWork(villagers, id)) villagers.pathLength[id] = 0;
+}
+
+/**
+ * Whether a posted man's move from (x, y) kept off every gate but his tile of
+ * the line, `post`; a move onto another is taken back. Always true for a man
+ * at the camp, whose `post` is -1.
+ */
+function offGates(sim: Sim, id: number, post: number, x: number, y: number): boolean {
+  if (post < 0) return true;
+  const { map, villagers } = sim;
+  const tile = tileAt(map, villagers.x[id]!, villagers.y[id]!);
+  if (sim.segments[tile] !== 1 || tile === post || tile === tileAt(map, x, y)) return true;
+  villagers.x[id] = x;
+  villagers.y[id] = y;
+  return false;
+}
+
+/** Whether a posted man's route, past the tile he stands on, passes a gate but his tile of the line, `post`. Never for a man at the camp, whose `post` is -1. */
+function overGate(sim: Sim, id: number, post: number): boolean {
+  if (post < 0) return false;
+  const { path } = sim.villagers;
+  const row = id * MAX_PATH;
+  for (let at = row + 1; at < row + sim.villagers.pathLength[id]!; at++) {
+    const tile = path[at]!;
+    if (sim.segments[tile] === 1 && tile !== post) return true;
+  }
+  return false;
 }
 
 /**
@@ -980,7 +1019,7 @@ function holdPost(sim: Sim, id: number, post: number, thinks: boolean): void {
     villagers.state[id] = VillagerState.Fighting;
     const foeX = monsters.x[foe]!;
     const foeY = monsters.y[foe]!;
-    if (!blowReaches(sim, villagers.x[id]!, villagers.y[id]!, foeX, foeY, villagerBlow(villagers, id))) closeIn(sim, id, foeX, foeY, thinks);
+    if (!blowReaches(sim, villagers.x[id]!, villagers.y[id]!, foeX, foeY, villagerBlow(villagers, id))) closeIn(sim, id, foeX, foeY, thinks, post);
     return;
   }
   const postX = (post % map.size) + 0.5;

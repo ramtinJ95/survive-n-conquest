@@ -493,6 +493,32 @@ describe('a posted squad’s ground', () => {
   });
 });
 
+describe('a posted man closing in', () => {
+  it('never steps onto a gate other than his own tile, though the shambler stands on the ground by the walk round the wall’s end', () => {
+    const sim = settlement(couples(6));
+    standing(sim, 15, 14, 21, 14);
+    gate(sim, 19, 14);
+    bell(sim);
+    expect(post(sim, 0, 19, 13)).toMatchObject({ post: PostKind.Gate, tiles: 6 });
+    expect(tilesOf(sim, 0)).toEqual([[19, 14], [19, 15], [18, 15], [20, 15], [17, 15], [21, 15]]);
+    const men = menOf(sim, 0);
+    runUntil(sim, () => men.every((id) => sim.villagers.state[id] === VillagerState.Standing), TICKS_PER_DAY / 4);
+    strayOn(sim, 21, 13);
+    const gateTile = at(sim.map, 19, 14);
+    let fought = false;
+    runUntil(sim, () => sim.tick % 400 === 399, 400, () => {
+      if (sim.tally.shamblersKilled === 0) {
+        sim.monsters.state[0] = MonsterState.Walking;
+        sim.monsters.x[0] = 21.5;
+        sim.monsters.y[0] = 13.5;
+      }
+      fought ||= sim.villagers.state[men[5]!] === VillagerState.Fighting && Math.floor(sim.villagers.y[men[5]!]!) === 13;
+      for (const id of men.slice(1)) expect(at(sim.map, Math.floor(sim.villagers.x[id]!), Math.floor(sim.villagers.y[id]!))).not.toBe(gateTile);
+    });
+    expect(fought).toBe(true);
+  });
+});
+
 describe('the reach across the palisade', () => {
   it('lets a spear behind a closed gate kill a shambler breaking it, 2 tiles away, and fists strike nothing there', () => {
     for (const spear of [true, false]) {
