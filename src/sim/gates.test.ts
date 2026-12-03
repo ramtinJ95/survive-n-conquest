@@ -513,6 +513,29 @@ describe('a fallen segment or gate', () => {
     }
   });
 
+  it('built again across a shambler’s trail stops its turn back at dawn, until daylight kills it', () => {
+    const sim = createSim(mapFrom(grass(40)), ALONE);
+    const { cx, y0, gate } = gatedRing(sim);
+    const slot = slotAt(sim, cx, y0);
+    turn(sim, cx, y0, SiteSwitch.Gate, false);
+    step(sim);
+    expect(sim.map.kinds[gate]).toBe(TileKind.Built);
+    sim.tick = duskOf(7);
+    const row = strayOn(sim, cx, 1);
+    for (let tick = 0; tick < 1200 && sim.orders.sites.state[slot] === SiteState.Built; tick++) step(sim);
+    for (let tick = 0; tick < 100; tick++) step(sim);
+    expect([sim.orders.sites.state[slot], sim.monsters.y[row]! > y0 + 2]).toEqual([SiteState.Site, true]);
+    finishBuilding(sim, slot);
+    expect(sim.map.kinds[gate]).toBe(TileKind.Built);
+    while (!isDawn(sim.tick)) step(sim);
+    let northmost = Infinity;
+    while (sim.monsters.state[row] !== MonsterState.Gone) {
+      step(sim);
+      if (sim.monsters.state[row] !== MonsterState.Gone) northmost = Math.min(northmost, sim.monsters.y[row]!);
+    }
+    expect(northmost).toBe(y0 + 1.5);
+  });
+
   it('that was closing leaves the closing gates', () => {
     const sim = createSim(mapFrom(grass(40)), { ...ALONE, villagers: 1 });
     const { cx, y0 } = gatedRing(sim);
