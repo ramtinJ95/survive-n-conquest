@@ -18,7 +18,7 @@ import { COLD, HUNGER, type Need, WARM_SOURCES, eat, lightFire, meetNeed, storeO
 import { MonsterState, settleTrail } from './monsters';
 import { MAX_PATH, planPath } from './paths';
 import type { Sim } from './sim';
-import { leaveSquad, postTileOf, squadFoe } from './squads';
+import { leaveSquad, marchBack, postTileOf, squadFoe } from './squads';
 import { CAMP_STORE } from './stores';
 import { endTask, loseTasks, stands, takeTask, taskKind } from './tasks';
 import { Cause, Leave, NO_TASK, THINK_GROUPS, VILLAGER_ROWS, VillagerState } from './villagerState';
@@ -131,6 +131,8 @@ export interface Villagers {
   /** The row of the squad each levied man serves in, or -1, and his place in it. */
   readonly squad: Int16Array;
   readonly place: Uint8Array;
+  /** 1 while a levied man serves at his squad's post, from the tick he takes it up until his tile of the line no longer serves or he leaves his squad. */
+  readonly atPost: Uint8Array;
 }
 
 function draw(map: TileMap, villagers: Villagers, id: number): number {
@@ -245,6 +247,7 @@ export function createVillagers(): Villagers {
     judged: new Uint8Array(rows),
     squad: new Int16Array(rows).fill(-1),
     place: new Uint8Array(rows),
+    atPost: new Uint8Array(rows),
   };
   return villagers;
 }
@@ -975,7 +978,9 @@ function serveDawn(sim: Sim, id: number): void {
  * spear while he holds that task, and then serves at the camp, or at his post
  * while his squad is posted and his tile of the line has a walk to the camp.
  * By night a posted man not yet judged marches to the camp center first and
- * is judged there, then goes to his post. One that closed gates shut out
+ * is judged there, then goes to his post. The tick his tile stops serving, as
+ * a gate the player closes, he is sent back as `unpostSquad` sends his squad,
+ * so he marches to the camp before he fights there or is judged. One that closed gates shut out
  * waits at the wall until a gate opens, and the dawn judges him as one never
  * judged.
  */
@@ -994,9 +999,15 @@ function serve(sim: Sim, id: number, night: boolean, thinks: boolean): void {
   }
   const post = postTileOf(sim, id);
   if (post < 0) {
+    if (villagers.atPost[id] === 1) {
+      villagers.atPost[id] = 0;
+      villagers.foe[id] = -1;
+      marchBack(sim, id);
+    }
     serveAtCamp(sim, id, night, thinks);
     return;
   }
+  villagers.atPost[id] = 1;
   if (night && villagers.judged[id] === 0) {
     villagers.pathLength[id] = 0;
     if (!marchToCenter(sim, id)) return;

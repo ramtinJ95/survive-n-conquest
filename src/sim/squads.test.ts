@@ -406,6 +406,43 @@ describe('a squad posted at a gate', () => {
     closed(false);
     runUntil(sim, () => sim.villagers.state[0] === VillagerState.Standing && onCenterOf(sim, 0, cx, cy - 5), TICKS_PER_DAY / 4);
   });
+
+  /** Two men posted at the gate of a gated ring, the first standing on the gate's tile, and a switch that closes the gate or opens it. */
+  function atTheGate() {
+    const sim = settlement(couples(2));
+    const cx = sim.camp % SIZE;
+    const cy = Math.floor(sim.camp / SIZE);
+    gatedRing(sim, cx, cy);
+    const gateTile = at(sim.map, cx, cy - 5);
+    const closed = (on: boolean) => applyCommand(sim, { kind: 'setSwitch', slot: sim.orders.siteOf[gateTile]!, switch: SiteSwitch.Closed, on });
+    bell(sim);
+    post(sim, 0, cx, cy - 5);
+    runUntil(sim, () => sim.villagers.state[0] === VillagerState.Standing && onCenterOf(sim, 0, cx, cy - 5), TICKS_PER_DAY / 4);
+    return { sim, cx, cy, gateTile, closed };
+  }
+
+  it('leaves the gate’s tile when the player closes it while he fights a shambler outside, so it shuts', () => {
+    const { sim, cx, cy, gateTile, closed } = atTheGate();
+    strayOn(sim, cx, cy - 6);
+    const pin = () => {
+      if (sim.tally.shamblersKilled > 0) return;
+      sim.monsters.state[0] = MonsterState.Walking;
+      sim.monsters.x[0] = cx + 0.5;
+      sim.monsters.y[0] = cy - 5.5;
+    };
+    runUntil(sim, () => sim.villagers.state[0] === VillagerState.Fighting, 20, pin);
+    closed(true);
+    runUntil(sim, () => sim.map.kinds[gateTile] !== TileKind.Gate, 50, pin);
+    expect(Math.floor(sim.villagers.y[0]!)).toBeGreaterThan(cy - 5);
+  });
+
+  it('is judged at the camp, not at the gate, when the player closes it at dusk before his judgement', () => {
+    const { sim, cx, cy, closed } = atTheGate();
+    runUntil(sim, () => isNight(sim.tick + 1), TICKS_PER_DAY);
+    closed(true);
+    runUntil(sim, () => sim.villagers.judged[0] === 1, 200);
+    expect(Math.hypot(sim.villagers.x[0]! - cx - 0.5, sim.villagers.y[0]! - cy - 0.5)).toBeLessThanOrEqual(CAMP_RADIUS);
+  });
 });
 
 describe('a posted squad’s ground', () => {

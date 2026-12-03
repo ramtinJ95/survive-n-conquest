@@ -412,7 +412,7 @@ function releaseTiles(squads: Squads, row: number): void {
 }
 
 /** Sends a levied man back to the levy's camp, as one just called: he marches to the camp center with no route. */
-function marchBack(sim: Sim, id: number): void {
+export function marchBack(sim: Sim, id: number): void {
   const { villagers } = sim;
   if (villagers.task[id] !== NO_TASK || villagers.state[id] === VillagerState.ShutOut) return;
   villagers.state[id] = VillagerState.Marching;
@@ -481,6 +481,7 @@ export function leaveSquad(sim: Sim, id: number): void {
   if (row < 0) return;
   squads.men[row * SQUAD_MEN + villagers.place[id]!] = -1;
   villagers.squad[id] = -1;
+  villagers.atPost[id] = 0;
 }
 
 /** Ends every levy squad, as the bell does when it dismisses the levy: its men leave it, its line lets go of its tiles, and its row is free. */
@@ -490,7 +491,9 @@ export function endLevySquads(sim: Sim): void {
     if (squads.kind[row] !== SquadKind.Levy) continue;
     for (let index = row * SQUAD_MEN; index < (row + 1) * SQUAD_MEN; index++) {
       const man = squads.men[index]!;
-      if (man >= 0) villagers.squad[man] = -1;
+      if (man < 0) continue;
+      villagers.squad[man] = -1;
+      villagers.atPost[man] = 0;
       squads.men[index] = -1;
     }
     releaseTiles(squads, row);
