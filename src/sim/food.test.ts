@@ -174,7 +174,7 @@ describe('meals', () => {
     sim.villagers.x[1] = 2.5;
     sim.villagers.y[1] = 2.5;
     lateNight(sim);
-    expect(states(sim)).toEqual([VillagerState.Settling, VillagerState.GoingToCamp]);
+    expect(states(sim)).toEqual([VillagerState.Settling, VillagerState.ShutOut]);
     expect(missed(sim)).toEqual([0, 0]);
     step(sim);
     expect(missed(sim)).toEqual([0, 1]);

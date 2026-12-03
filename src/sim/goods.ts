@@ -61,6 +61,8 @@ export interface GoodsState {
   readonly stockedUnits: Uint32Array;
   /** The units each tile counts in `stockedUnits`, under the good whose `stocked` set holds the tile. */
   readonly stockedOn: Uint8Array;
+  /** 1 where a tile is in any good's `loose`, `stocked` or `room` set. */
+  readonly listed: Uint8Array;
   /** By good, at index `good - 1`: the stockpile tiles that can take one more unit of that good that a walk from the camp reaches, not set aside. */
   readonly room: readonly TileSet[];
   /** 1 where a tile is set aside as out of reach for carrying and supplying, until dawn or until land gains walks. */
@@ -86,6 +88,7 @@ export function createGoodsState(size: number): GoodsState {
     stocked: Array.from({ length: GOOD_KINDS }, () => createTileSet(size)),
     stockedUnits: new Uint32Array(GOOD_KINDS),
     stockedOn: new Uint8Array(tiles),
+    listed: new Uint8Array(tiles),
     room: Array.from({ length: GOOD_KINDS }, () => createTileSet(size)),
     setAside: new Uint8Array(tiles),
     setAsideTiles: new Int32Array(tiles),
@@ -132,23 +135,33 @@ function room(sim: Sim, tile: number, good: Unit): number {
   return held === Good.None || held === good ? STACK_LIMIT - size - inbound : 0;
 }
 
-/** Brings a tile's place in `loose`, `stocked`, `stockedUnits`, and `room` up to date with its stack, its claim, its reservations, and its reach. */
+/**
+ * Brings a tile's place in `loose`, `stocked`, `stockedUnits`, and `room` up to date with its stack, its claim, its
+ * reservations, and its reach. A tile that belongs in no set and is listed in none is left at once, as most of the land
+ * that a closed gate cuts off or an open one joins is.
+ */
 export function refreshStack(sim: Sim, tile: number): void {
   const { map, goods } = sim;
   const reached = sim.flow.next[tile] !== -1 && goods.setAside[tile] === 0;
   const claim = sim.orders.claims[tile];
   const stockpile = claim === Claim.Stockpile;
   const unreserved = reached && map.stackSize[tile]! > goods.outbound[tile]! ? (map.stackGood[tile]! as Good) : Good.None;
+  const roomy = reached && stockpile;
+  if (unreserved === Good.None && !roomy && goods.listed[tile] === 0) return;
   // A stored good is never stocked, so one lying on a stockpile tile is loose.
   const stocked = stockpile && stockpiled(unreserved) ? unreserved : Good.None;
   const loose = claim === Claim.Site || stocked !== Good.None ? Good.None : unreserved;
+  let listed = loose !== Good.None || stocked !== Good.None;
   for (let index = 0; index < GOOD_KINDS; index++) {
     const good = (index + 1) as Unit;
     setOpen(goods.loose[index]!, map.size, tile, loose === good);
     if (goods.stocked[index]!.open[tile] === 1) goods.stockedUnits[index]! -= goods.stockedOn[tile]!;
     setOpen(goods.stocked[index]!, map.size, tile, stocked === good);
-    setOpen(goods.room[index]!, map.size, tile, reached && stockpile && room(sim, tile, good) > 0);
+    const hasRoom = roomy && room(sim, tile, good) > 0;
+    setOpen(goods.room[index]!, map.size, tile, hasRoom);
+    listed ||= hasRoom;
   }
+  goods.listed[tile] = listed ? 1 : 0;
   goods.stockedOn[tile] = stocked === Good.None ? 0 : map.stackSize[tile]! - goods.outbound[tile]!;
   if (stocked !== Good.None) goods.stockedUnits[stocked - 1]! += goods.stockedOn[tile]!;
 }

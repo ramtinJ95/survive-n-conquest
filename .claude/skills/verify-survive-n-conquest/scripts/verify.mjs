@@ -10886,6 +10886,28 @@ function boxChange(pngA, pngB, width, box, other = box) {
 /** A box that changes by more than this many channel steps has changed in a way the eye sees. */
 const SEGMENT_CHANGE = 8;
 
+/** The accessible name of the label over a palisade site, or over a line of them that touch. */
+const PALISADE_LABEL = /^Palisade (site|line of \d+ sites)$/;
+/** How many groups the tiles make, each tile with every tile beside it or at its corner. */
+function touchingGroups(tiles) {
+  const left = new Set(tiles.map(([x, y]) => `${x},${y}`));
+  let groups = 0;
+  for (const start of left) {
+    groups++;
+    const queue = [start];
+    left.delete(start);
+    while (queue.length > 0) {
+      const [x, y] = queue.pop().split(',').map(Number);
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const next = `${x + dx},${y + dy}`;
+          if (left.delete(next)) queue.push(next);
+        }
+      }
+    }
+  }
+  return groups;
+}
 const segmentWords = (count) => `${count} palisade ${count === 1 ? 'segment' : 'segments'}`;
 const tookNoneWords = (count, done) => (count === 0 ? '' : ` ${count} ${count === 1 ? 'tile' : 'tiles'} of the line ${done ? 'took' : count === 1 ? 'takes' : 'take'} none.`);
 
@@ -11007,8 +11029,13 @@ SCENARIOS.palisade = async (session) => {
   await page.keyboard.press('Escape');
   await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
   await session.still(page);
-  const labels = await page.getByRole('status', { name: 'Palisade site' }).count();
-  session.check(`each segment is a site of its own, with its own label: ${placed} Palisade site labels`, labels === placed, `${labels} labels`);
+  const labels = await page.getByRole('status', { name: PALISADE_LABEL }).count();
+  const groups = touchingGroups(lines.flatMap(({ line }) => line.filter(([, , refusal]) => refusal === null).map(([x, y]) => [x, y])));
+  session.check(
+    `each line of segment sites that touch, by side or corner, has one label: ${groups} labels over the ${placed} sites`,
+    labels === groups,
+    `${labels} labels: ${(await page.getByRole('status', { name: PALISADE_LABEL }).evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')))).join(', ')}`,
+  );
 
   await reachStop(page, 'waiting');
   const waiting = await click(page, segmentAt(PALISADE_STOPS.waiting.site));
@@ -11043,7 +11070,7 @@ SCENARIOS.palisade = async (session) => {
     session.check(`by day the segment (${row}) stands where there was bare ground`, change > SEGMENT_CHANGE, `mean difference ${change.toFixed(1)} over the ${2 * SEGMENT_HALF} px box around it, needs more than ${SEGMENT_CHANGE}`);
   }
   const standing = await segmentsRow(page);
-  session.check(`the Stockpiles panel counts the ${at.built.standing} finished segments`, standing === at.built.standing && (await page.getByRole('status', { name: 'Palisade site' }).count()) === 0, `Palisade segments ${standing}`);
+  session.check(`the Stockpiles panel counts the ${at.built.standing} finished segments`, standing === at.built.standing && (await page.getByRole('status', { name: PALISADE_LABEL }).count()) === 0, `Palisade segments ${standing}`);
   const cut = play.since();
 
   await reachStop(page, 'midnight');
@@ -11079,7 +11106,7 @@ SCENARIOS.palisade = async (session) => {
   await page.keyboard.press('Escape');
   await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
   await session.still(page);
-  session.check('Escape before the release orders nothing', (await page.getByRole('status', { name: 'Palisade site' }).count()) === 0 && (await segmentsRow(page)) === at.built.standing, `Palisade segments ${await segmentsRow(page)}`);
+  session.check('Escape before the release orders nothing', (await page.getByRole('status', { name: PALISADE_LABEL }).count()) === 0 && (await segmentsRow(page)) === at.built.standing, `Palisade segments ${await segmentsRow(page)}`);
 
   await reachStop(page, 'alarm');
   const alarmLine = `Day 7, ${sim.stray.alarm.minute.slice(-5)}. A shambler comes from the ${sim.stray.alarm.side}.`;
@@ -11358,9 +11385,9 @@ SCENARIOS.breaking = async (session) => {
     const change = boxChange(standingShot, fallenShot, CLIP.width, { x: rail(segment).x - SEGMENT_HALF, y: rail(segment).y - SEGMENT_HALF, width: 2 * SEGMENT_HALF, height: 2 * SEGMENT_HALF });
     const left = markPixels(fallenShot, CLIP.width, rail(segment));
     session.check(
-      `at ${at.fallen.minute} the segment (${segment}) is gone from the picture with its mark, and the Stockpiles panel counts one segment fewer`,
-      at.standing.site.health === 2 && at.fallen.site.state === 'Free' && counted === 29 && change > SEGMENT_CHANGE && lastBlow >= DAMAGE_LEAST && left === 0,
-      `health ${at.standing.site.health} at ${at.standing.minute}; mean difference ${change.toFixed(1)} over the ${2 * SEGMENT_HALF} px box, needs more than ${SEGMENT_CHANGE}; damage-red ${lastBlow} before and ${left} after; Palisade segments ${counted}`,
+      `at ${at.fallen.minute} the segment (${segment}) is gone from the picture with its mark, the Stockpiles panel counts one segment fewer, and its slot is a site again`,
+      at.standing.site.health === 2 && at.fallen.site.state === 'Site' && counted === 29 && change > SEGMENT_CHANGE && lastBlow >= DAMAGE_LEAST && left === 0,
+      `health ${at.standing.site.health} at ${at.standing.minute}, its slot ${at.fallen.site.state} at ${at.fallen.minute}; mean difference ${change.toFixed(1)} over the ${2 * SEGMENT_HALF} px box, needs more than ${SEGMENT_CHANGE}; damage-red ${lastBlow} before and ${left} after; Palisade segments ${counted}`,
     );
   }
 
@@ -11414,6 +11441,476 @@ SCENARIOS.breaking = async (session) => {
   await second.context.close();
   errors.push(...second.errors);
   session.check('no page errors', errors.length === 0, errors.join(' | ') || 'none');
+};
+
+/**
+ * The `gates` scenario plays `palisade`'s page, `?seed=7&food=1000` with no house, so the settlers sleep at the camp,
+ * and gives at 08:00 on day 1 two Chop drags west of the camp, a stockpile inside the ring, and four drags of the
+ * Palisade tool round the camp, 4 tiles out: a closed square whose last tile would cut the camp off and so takes none.
+ * On day 4 the player makes a segment of its south side a gate, and a drag across the last tile closes the ring. The
+ * settlers carry logs in through the gate by day, the player closes it at each dusk once the last of them is in and
+ * opens it in the morning. The first stray of day 7 breaks a segment of the closed ring, which falls, and the settlers
+ * build it again at dawn. At 02:00 on day 9 the player takes down the segment beside the one the night's stray
+ * strikes, so it walks in there, and at dawn a settler repairs the struck segment with a log. `scripts/gates.ts` plays
+ * the same game in `src/sim` and gives every reading the scenario checks, and the pixel where the game's picker takes
+ * each unit it clicks.
+ */
+const GATES_SIM = join(ROOT, '.claude/skills/verify-survive-n-conquest/scripts/gates.ts');
+const GATES_ORDERS = [
+  { chop: [90, 104, 102, 124] },
+  { chop: [90, 125, 106, 133] },
+  { stockpile: [125, 124, 126, 124] },
+  { palisade: [123, 123, 131, 123] },
+  { palisade: [131, 124, 131, 131] },
+  { palisade: [130, 131, 123, 131] },
+  { palisade: [123, 130, 123, 124] },
+];
+/** The segment of the ring's south side that the player makes a gate, the tile whose segment closes the ring, and the segment taken down beside the second night's struck one. */
+const GATE = [125, 131];
+const LAST_TILE = [123, 124];
+const BESIDE_STRUCK = [128, 131];
+/** A segment of the south side that no blow reaches and no gate is made of, for the pixel checks. */
+const PLAIN_SEGMENT = [129, 131];
+/** The wheel at the page's middle that takes `PALISADE_VIEW` close to the ring, and the view it reaches, about the same look-at point. */
+const RING_WHEEL = -500;
+const RING_VIEW = { wheel: PALISADE_VIEW.wheel + RING_WHEEL, turn: { x: 0, y: 0 }, target: [124.99, 127.92] };
+const GATES_STOPS = {
+  built: { day: 4, time: '16:00', site: GATE, preview: [...LAST_TILE, ...LAST_TILE], gate: GATE, palisade: [...LAST_TILE, ...LAST_TILE], pick: [GATE] },
+  ringed: { day: 4, time: '18:00', site: LAST_TILE },
+  morning: { day: 7, time: '09:40' },
+  through: { day: 7, time: '09:52', pick: ['Merek', 'Ysa'] },
+  passed: { day: 7, time: '09:57' },
+  dusk: { day: 7, time: '20:14', close: GATE, pick: [GATE] },
+  waits: { day: 7, time: '20:15', site: GATE },
+  closed: { day: 7, time: '20:16', site: GATE },
+  night: { day: 7, time: '23:30' },
+  breaking: { day: 8, time: '01:00', pick: ['stray'] },
+  struck: { day: 8, time: '02:00', site: [127, 131], pick: [[127, 131]] },
+  fallen: { day: 8, time: '03:44', site: [127, 131] },
+  rebuilding: { day: 8, time: '05:45', site: [127, 131], pick: [[127, 131]] },
+  rebuilt: { day: 8, time: '06:20', site: [127, 131] },
+  opening: { day: 8, time: '07:00', open: GATE, pick: [GATE] },
+  evening: { day: 8, time: '19:30' },
+  shut: { day: 8, time: '20:30', close: GATE, pick: [GATE] },
+  removal: { day: 9, time: '02:00', site: [127, 131], remove: BESIDE_STRUCK, pick: [BESIDE_STRUCK] },
+  fetching: { day: 9, time: '04:55', site: [127, 131], pick: ['Merek'] },
+  carrying: { day: 9, time: '05:10', site: [127, 131] },
+  repairing: { day: 9, time: '05:30', site: [127, 131], pick: [[127, 131]] },
+  repaired: { day: 9, time: '05:50', site: [127, 131] },
+};
+/** The gates' marks' pale color, `#f4efe0`, unlit and drawn past the fog, so it reads the same by day and at night. */
+const GATE_PALE = ([r, g, b]) => Math.abs(r - 244) <= 10 && Math.abs(g - 239) <= 10 && Math.abs(b - 224) <= 12;
+/** The box round a segment, from its foot to over its stakes' points, whose pale pixels a check counts. */
+const GATE_BOX = { half: 16, rise: 1, reach: 26 };
+/** The clip keeps the clock and the ring with the land south of it. */
+const GATES_CLIP = { crop: { x: 224, y: 0, width: 528, height: 480 }, decimate: true, width: 480, colors: 48, frames: 70 };
+
+function palePixels(png, width, { x, y }) {
+  const pixels = ffmpeg(['-i', png, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+  let count = 0;
+  for (let dy = -GATE_BOX.reach; dy < GATE_BOX.reach; dy++) {
+    for (let dx = -GATE_BOX.half; dx < GATE_BOX.half; dx++) {
+      const i = ((y + dy) * width + x + dx) * 3;
+      if (GATE_PALE([pixels[i], pixels[i + 1], pixels[i + 2]])) count++;
+    }
+  }
+  return count;
+}
+
+SCENARIOS.gates = async (session) => {
+  const { text, click, reads } = selectionDriver(session);
+  const { said } = siteDriver(session);
+  const run = spawnSync('bun', [GATES_SIM, String(PALISADE_FOOD), JSON.stringify(GATES_ORDERS), JSON.stringify(Object.values(GATES_STOPS)), JSON.stringify(RING_VIEW)], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (run.status !== 0) fail(`gates.ts failed: ${run.stderr}`);
+  const sim = JSON.parse(run.stdout);
+  const at = Object.fromEntries(Object.keys(GATES_STOPS).map((name, index) => [name, sim.stops[index]]));
+  const [chopNear, chopFar, pile, ...lines] = sim.given;
+  const ring = lines.flatMap(({ line }) => line.filter(([, , refusal]) => refusal === null).map(([x, y]) => [x, y]));
+  const [first, second] = sim.strays;
+  const struck = first?.breaking?.[0]?.segment ?? [];
+  const repair = sim.repairs[0] ?? {};
+  const aimOf = (stop, target) => stop.aims[String(target)];
+  const after = (stop, event) => event !== undefined && stop.tick > event.tick;
+  const lastTile = sim.given.at(-1).line.at(-1);
+
+  session.check(
+    'in src/sim the four drags order the ring of 32 tiles 4 tiles round the camp but its last tile, which would cut the camp off, and the 31 segments stand by 16:00 on day 4',
+    lines.length === 4 && ring.length === 31 && lastTile.join() === `${LAST_TILE},divides` && sim.finished.filter((done) => !done.again).slice(0, 31).every(({ tick }) => tick < at.built.tick) && at.built.standing === 31,
+    `${ring.length} sites, the last tile (${lastTile[0]}, ${lastTile[1]}) refused for ${lastTile[2]}; the 31st finished at ${sim.finished[30]?.minute}`,
+  );
+  const lastDrag = at.built.acts.palisade;
+  session.check(
+    `in src/sim, once the segment (${GATE}) is a gate, the drag across (${LAST_TILE}) places the segment that closes the ring, and it stands by ${at.ringed.minute}`,
+    at.built.preview?.[0]?.[2] === 'divides' && at.built.acts.gate.gate === 'Open' && lastDrag.outcome.tiles === 1 && at.ringed.site.state === 'Built' && at.ringed.standing === 32 && at.ringed.gateCount === 1,
+    `before the gate the preview refuses it for ${at.built.preview?.[0]?.[2]}; the gate ${at.built.acts.gate.gate}; the drag places ${lastDrag.outcome.tiles}; ${JSON.stringify(at.ringed.site)}`,
+  );
+  const byDay = sim.crossings.filter(({ minute }) => /^day [567] (0[5-9]|1[0-8]):/.test(minute));
+  const onGate = (stop) => stop.gates[0]?.on ?? [];
+  session.check(
+    `in src/sim settlers step onto the open gate on days 5 to 7 by day, and Merek and Ysa stand on it at ${at.through.minute}`,
+    byDay.length >= 10 && onGate(at.through).join() === 'Merek,Ysa' && aimOf(at.through, 'Merek') && aimOf(at.through, 'Ysa'),
+    `${byDay.length} steps onto it, ${byDay.slice(0, 6).map(({ minute, name }) => `${name} at ${minute}`).join(', ')}, ...; on it at ${at.through.minute}: ${onGate(at.through).join(', ')}`,
+  );
+  session.check(
+    `in src/sim the player closes the gate at ${at.dusk.minute} while Ysa, the last settler in, stands on it, it is closing at ${at.waits.minute} and closed at ${at.closed.minute}, and nobody is left outside`,
+    onGate(at.dusk).join() === 'Ysa' && at.dusk.acts.close.gate === 'Closing' && onGate(at.waits).join() === 'Ysa' && at.waits.site.gate === 'Closing' && at.closed.site.gate === 'Closed' &&
+      at.closed.settlers.every(({ x, y, state }) => x > 124 && x < 131 && y > 124 && y < 131 && state !== 'ShutOut'),
+    `on it at ${at.dusk.minute}: ${onGate(at.dusk).join(', ')}; ${at.waits.site.gate} at ${at.waits.minute}, ${at.closed.site.gate} at ${at.closed.minute}; ${at.closed.settlers.length} settlers inside`,
+  );
+  session.check(
+    'in src/sim the first stray of day 7 comes to the closed ring from the south, breaks the segment in its way, which falls 380 ticks after its first blow, and the settlers build it again at dawn',
+    first.out.minute === 'day 7 19:12' && struck.join() === '127,131' && first.fell?.tick === first.breaking[0].tick + 380 && at.fallen.site.state === 'Site' && at.rebuilt.site.state === 'Built' &&
+      sim.finished.some(({ tile, again, tick }) => again && tile.join() === struck.join() && tick < at.rebuilt.tick),
+    `out on (${first.tile}) at ${first.out.minute}, alarm ${first.alarm?.minute} from the ${first.alarm?.side}; breaks (${struck}) from ${first.breaking?.[0]?.minute}, falls at ${first.fell?.minute}; built again at ${sim.finished.find(({ again }) => again)?.minute}`,
+  );
+  session.check(
+    `in src/sim the stray of day 8 strikes (${struck}) again, and with (${BESIDE_STRUCK}) taken down at ${at.removal.minute} it walks in there, and at dawn Merek repairs (${struck}) with a log`,
+    second?.breaking?.[0]?.segment.join() === struck.join() && !second.fell && at.removal.site.health < 40 && repair.name === 'Merek' && repair.segment.join() === struck.join() && repair.health === at.removal.site.health &&
+      after(at.fetching, repair.took) && !after(at.fetching, repair.carrying) && after(at.carrying, repair.carrying) && !after(at.carrying, repair.working) && after(at.repairing, repair.working) && !after(at.repairing, repair.repaired) &&
+      after(at.repaired, repair.repaired) && at.repaired.site.health === 40,
+    `breaks from ${second?.breaking?.[0]?.minute}, ${at.removal.site.health} of 40 at ${at.removal.minute}; ${repair.name} takes it at ${repair.took?.minute}, picks up the log at ${repair.carrying?.minute}, works from ${repair.working?.minute}, done at ${repair.repaired?.minute}; deaths ${sim.deaths.map(({ name, minute }) => `${name} at ${minute}`).join(', ') || 'none'}`,
+  );
+
+  const box = (tile, rise = GATE_BOX.rise) => aimSeven(RING_VIEW, [[tile[0], tile[1], rise]])[0];
+  const pale = (png, label) => {
+    const gate = palePixels(png, CLIP.width, box(GATE));
+    const plain = palePixels(png, CLIP.width, box(PLAIN_SEGMENT));
+    return { gate, plain, detail: `${gate} pale pixels round the gate (${GATE}) ${label}, ${plain} round the plain segment (${PLAIN_SEGMENT})` };
+  };
+  const counted = async (page) => {
+    const text = (await page.getByRole('status', { name: 'Stockpiles' }).textContent()) ?? '';
+    return { segments: Number(/Palisade segments(\d+)/.exec(text)?.[1] ?? NaN), gates: Number(/Gates(\d+)/.exec(text)?.[1] ?? 0) };
+  };
+  const heard = new Map();
+  const keepNews = async (page) => {
+    const log = page.getByRole('log', { name: 'Settlement news' });
+    const news = (await log.count()) > 0 ? await log.locator('p').allTextContents() : [];
+    for (const line of news) if (!heard.has(line)) heard.set(line, clockText(await session.gameMinutes(page)));
+  };
+  const reachStop = async (page, name, options) => {
+    await session.reach(page, GATES_STOPS[name], options);
+    await session.still(page);
+    await keepNews(page);
+  };
+  const away = async (page) => {
+    await page.keyboard.press('Escape');
+    await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+    await session.still(page);
+  };
+  const press = async (page, name) => {
+    const button = page.getByRole('button', { name });
+    const shown = await button.isVisible();
+    if (shown) await button.click();
+    await session.settle(page);
+    return shown;
+  };
+  /** Reads the panel until it shows `wanted` in its row, or 10 s pass: a press answers with the worker's next frame. */
+  const panelAfter = async (page, row, wanted) => {
+    const deadline = Date.now() + 10_000;
+    let read = await reads(page);
+    while (read?.rows[row] !== wanted && Date.now() < deadline) {
+      await page.waitForTimeout(100);
+      read = await reads(page);
+    }
+    return read;
+  };
+  const gateReads = (read, { gate, doors }) =>
+    read?.title === 'Palisade' && read.rows.Segment === 'Built' && read.rows.Gate === gate && (doors === null ? !('Doors' in read.rows) : read.rows.Doors === doors) && read.rows.Health === '40 of 40';
+  const buttons = async (page) => (await page.getByRole('region', { name: 'Selection' }).getByRole('button').evaluateAll((nodes) => nodes.filter((node) => !node.closest('[hidden]')).map((node) => node.getAttribute('aria-label') ?? node.textContent.trim())));
+  const settlerReads = (read, name, doing) => read?.title === name && (doing === undefined || read.rows.Doing === doing);
+
+  const play = await session.open(CLIP, { record: true, search: PALISADE_SEARCH, clock: 'paused' });
+  const { page } = play;
+  await takeForageView(session, page, PALISADE_VIEW);
+  const aim = (tiles) => aimSeven(PALISADE_VIEW, tiles, true);
+  const given = [];
+  for (const [index, { order }] of [chopNear, chopFar].entries()) {
+    const [from, to] = aim([order.chop.slice(0, 2), order.chop.slice(2)]);
+    if (index === 0) await page.keyboard.press('KeyC');
+    await session.drag(page, from, to);
+    given.push(await said(page, `${sim.given[index].outcome.tiles} trees marked for felling.`));
+  }
+  await page.keyboard.press('Escape');
+  {
+    const [from, to] = aim([pile.order.stockpile.slice(0, 2), pile.order.stockpile.slice(2)]);
+    await page.keyboard.press('KeyP');
+    await session.drag(page, from, to);
+    given.push(await said(page, `${pile.outcome.tiles} tiles join the stockpile zone.`));
+    await page.keyboard.press('Escape');
+  }
+  session.check(
+    'at 08:00 on day 1 two Chop drags mark the trees and a Stockpile drag lays the stockpile inside the ring, as their status lines say',
+    given[0] === `${chopNear.outcome.tiles} trees marked for felling.` && given[1] === `${chopFar.outcome.tiles} trees marked for felling.` && given[2] === `${pile.outcome.tiles} tiles join the stockpile zone.`,
+    given.map((line) => `"${line}"`).join('; '),
+  );
+  await page.keyboard.press('KeyN');
+  const drags = [];
+  for (const { order, line, outcome } of lines) {
+    const [x0, y0, x1, y1] = order.palisade;
+    const [from, to] = aim([[x0, y0], [x1, y1]]);
+    const fits = line.filter(([, , refusal]) => refusal === null).length;
+    const pending = `Release to place ${segmentWords(fits)}.${tookNoneWords(line.length - fits, false)}`;
+    const done = `${segmentWords(outcome.tiles)} placed.${tookNoneWords(outcome.refused, true)}`;
+    await page.mouse.move(from.x, from.y, { steps: 3 });
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 8 });
+    const before = await said(page, pending);
+    await page.mouse.up();
+    drags.push({ before, pending, after: await said(page, done), done });
+  }
+  session.check(
+    'four drags of the Palisade tool order the ring, and the status line of the last says that its last tile takes none',
+    drags.every(({ before, pending, after, done }) => before === pending && after === done) && drags.at(-1).done.endsWith('1 tile of the line took none.'),
+    drags.map(({ before, after }) => `"${before}" then "${after}"`).join('; '),
+  );
+  await away(page);
+  await page.mouse.move(CLIP.width / 2, CLIP.height / 2);
+  await page.mouse.wheel(0, RING_WHEEL);
+  await away(page);
+  const labels = await page.getByRole('status', { name: PALISADE_LABEL }).evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
+  await session.screenshot(page, 'gates-1-line-label');
+  session.check(
+    `the ${ring.length} sites of the ring, which touch by side or corner, wear one label, \`Palisade line of ${ring.length} sites\``,
+    touchingGroups(ring) === 1 && labels.length === 1 && labels[0] === `Palisade line of ${ring.length} sites`,
+    `${labels.length} labels: ${labels.join(', ')}`,
+  );
+
+  await reachStop(page, 'built');
+  const [l0] = aimSeven(RING_VIEW, [LAST_TILE], true);
+  await page.keyboard.press('KeyN');
+  const refusedLine = 'Cannot build here. The palisade would cut land off from the camp.';
+  await page.mouse.move(l0.x, l0.y, { steps: 3 });
+  await page.mouse.down();
+  await page.mouse.move(l0.x + 1, l0.y, { steps: 2 });
+  const refused = await said(page, refusedLine);
+  await session.screenshot(page, 'gates-2-refused-before-the-gate');
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await away(page);
+  session.check(
+    `at ${at.built.minute}, before any gate, a drag across the ring's last tile (${LAST_TILE}) is refused, because the segment would cut the camp off`,
+    refused === refusedLine && (await counted(page)).segments === 31,
+    `"${refused}"; Palisade segments ${(await counted(page)).segments}`,
+  );
+  const plainShot = await session.screenshot(page, 'gates-3-before-the-gate');
+  const segment = await click(page, aimOf(at.built, GATE));
+  const segmentButtons = await buttons(page);
+  session.check(
+    `a click on the finished segment (${GATE}) reads it as no gate, with the Make button and no Doors row`,
+    gateReads(segment, { gate: 'No', doors: null }) && segmentButtons.includes('Make a gate') && segmentButtons.includes('Remove the segment'),
+    `${text(segment)}; buttons ${segmentButtons.join(', ')}`,
+  );
+  const made = (await press(page, 'Make a gate')) && (await panelAfter(page, 'Gate', 'Yes'));
+  const madeButtons = await buttons(page);
+  await session.screenshot(page, 'gates-4-gate-panel-open');
+  session.check(
+    'its Make button makes it a gate: the panel reads Gate Yes with Wall up, and Doors Open with Close, and the Stockpiles panel counts 1 gate',
+    gateReads(made, { gate: 'Yes', doors: 'Open' }) && madeButtons.includes('Wall up the gate') && madeButtons.includes('Close the gate') && (await counted(page)).gates === 1,
+    `${text(made)}; buttons ${madeButtons.join(', ')}; Gates ${(await counted(page)).gates}`,
+  );
+  await away(page);
+  {
+    const shot = await session.screenshot(page, 'gates-5-open-by-day');
+    const before = pale(plainShot, 'before');
+    const now = pale(shot, 'once it is a gate');
+    const change = boxChange(plainShot, shot, CLIP.width, { x: box(GATE).x - GATE_BOX.half, y: box(GATE).y - GATE_BOX.reach, width: 2 * GATE_BOX.half, height: 2 * GATE_BOX.reach });
+    session.check(
+      'by day the open gate wears its pale lintel, its middle stakes gone, where the segment wore none, and a plain segment wears none',
+      before.gate === 0 && now.gate > 0 && now.plain === 0 && change > SEGMENT_CHANGE,
+      `${before.detail}; ${now.detail}; mean difference ${change.toFixed(1)} over the box, needs more than ${SEGMENT_CHANGE}`,
+    );
+  }
+  await page.keyboard.press('KeyN');
+  const pendingLast = 'Release to place 1 palisade segment.';
+  await page.mouse.move(l0.x, l0.y, { steps: 3 });
+  await page.mouse.down();
+  await page.mouse.move(l0.x + 1, l0.y, { steps: 2 });
+  const lastBefore = await said(page, pendingLast);
+  await session.still(page);
+  await session.screenshot(page, 'gates-6-closing-drag');
+  await page.mouse.up();
+  const lastAfter = await said(page, '1 palisade segment placed.');
+  await away(page);
+  session.check(
+    `with the gate made, the same drag across (${LAST_TILE}) places the segment that closes the ring`,
+    lastBefore === pendingLast && lastAfter === '1 palisade segment placed.' && (await page.getByRole('status', { name: 'Palisade site' }).count()) === 1,
+    `"${lastBefore}" then "${lastAfter}"`,
+  );
+  await reachStop(page, 'ringed');
+  {
+    const now = await counted(page);
+    session.check(
+      `at ${at.ringed.minute} the ring stands closed: the Stockpiles panel counts ${at.ringed.standing} segments and 1 gate, and no site is left`,
+      now.segments === at.ringed.standing && now.gates === 1 && (await page.getByRole('status', { name: PALISADE_LABEL }).count()) === 0,
+      `Palisade segments ${now.segments}, Gates ${now.gates}`,
+    );
+  }
+
+  await reachStop(page, 'morning');
+  const dayFrom = play.since();
+  await reachStop(page, 'through', { speed: '1' });
+  await session.screenshot(page, 'gates-7-through-by-day');
+  const merek = await click(page, aimOf(at.through, 'Merek'));
+  await session.screenshot(page, 'gates-8-settler-on-the-gate');
+  await page.keyboard.press('Escape');
+  const ysa = await click(page, aimOf(at.through, 'Ysa'));
+  session.check(
+    `by day, at ${at.through.minute}, Merek and Ysa stand on the open gate (${GATE}), and a click on each there selects him and her`,
+    settlerReads(merek, 'Merek') && settlerReads(ysa, 'Ysa'),
+    `${text(merek)} | ${text(ysa)}; src/sim: ${at.through.settlers.filter(({ name }) => onGate(at.through).includes(name)).map(({ name, x, y }) => `${name} at (${x.toFixed(2)}, ${y.toFixed(2)})`).join(', ')}`,
+  );
+  await away(page);
+  await reachStop(page, 'passed', { speed: '1' });
+  const dayTo = play.since();
+
+  await reachStop(page, 'dusk');
+  const atDusk = await click(page, aimOf(at.dusk, GATE));
+  const closing = (await press(page, 'Close the gate')) && (await panelAfter(page, 'Doors', 'Closing'));
+  const closingButtons = await buttons(page);
+  await session.screenshot(page, 'gates-9-panel-closing');
+  session.check(
+    `at ${at.dusk.minute}, while Ysa, the last settler in, stands on it, the gate's Close button leaves it closing: Doors Closing with Open`,
+    gateReads(atDusk, { gate: 'Yes', doors: 'Open' }) && gateReads(closing, { gate: 'Yes', doors: 'Closing' }) && closingButtons.includes('Open the gate'),
+    `before ${text(atDusk)}; after the press ${text(closing)}; buttons ${closingButtons.join(', ')}`,
+  );
+  await reachStop(page, 'waits');
+  const waiting = await reads(page);
+  await reachStop(page, 'closed');
+  const shut = await reads(page);
+  await session.screenshot(page, 'gates-10-panel-closed');
+  session.check(
+    `the gate waits for its tile to be empty: still closing at ${at.waits.minute}, with Ysa on it, and closed at ${at.closed.minute}, once she stepped off`,
+    gateReads(waiting, { gate: 'Yes', doors: 'Closing' }) && gateReads(shut, { gate: 'Yes', doors: 'Closed' }),
+    `${text(waiting)} | ${text(shut)}`,
+  );
+  await away(page);
+
+  await reachStop(page, 'night');
+  const alarm = `Day 7, ${first.alarm.minute.slice(-5)}. A shambler comes from the ${first.alarm.side}.`;
+  session.check(`the news says that a shambler comes from the ${first.alarm.side}`, heard.has(alarm), `${[...heard.keys()].join(' | ') || 'no lines'}; wanted ${alarm}`);
+  const closedNight = pale(await session.screenshot(page, 'gates-11-closed-at-night'), `closed at ${at.night.minute}`);
+  const nightFrom = play.since();
+  await reachStop(page, 'breaking', { speed: '2' });
+  const breaker = await click(page, aimOf(at.breaking, 'stray'));
+  await session.screenshot(page, 'gates-12-breaking');
+  session.check(
+    `at ${at.breaking.minute} the stray stands at the closed ring, before (${struck}), and its panel says it is breaking the palisade`,
+    breaker?.title === 'Shambler' && breaker.rows.Doing === 'Breaking the palisade' && at.breaking.strays[0]?.state === 'Breaking',
+    `${text(breaker)}; src/sim: ${JSON.stringify(at.breaking.strays)}`,
+  );
+  await away(page);
+  const nightTo = play.since();
+  await reachStop(page, 'struck');
+  const hit = await click(page, aimOf(at.struck, struck));
+  await session.screenshot(page, 'gates-13-struck');
+  session.check(
+    `at ${at.struck.minute} the struck segment's panel reads its health, ${at.struck.site.health} of 40`,
+    hit?.title === 'Palisade' && hit.rows.Gate === 'No' && hit.rows.Health === `${at.struck.site.health} of 40` && at.struck.site.health < 40,
+    `${text(hit)}; src/sim: ${JSON.stringify(at.struck.site)}`,
+  );
+  await away(page);
+  await reachStop(page, 'fallen');
+  {
+    const fell = `Day 8, ${first.fell.minute.slice(-5)}. A palisade segment fell.`;
+    const now = await counted(page);
+    const sites = await page.getByRole('status', { name: PALISADE_LABEL }).evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
+    await session.screenshot(page, 'gates-14-fallen');
+    session.check(
+      `at ${first.fell.minute} the segment falls: the news says so, the Stockpiles panel counts one segment fewer, and it is a \`Palisade site\` again`,
+      heard.has(fell) && now.segments === at.fallen.standing && at.fallen.standing === 31 && sites.join() === 'Palisade site',
+      `${[...heard.keys()].join(' | ')}; Palisade segments ${now.segments}; labels ${sites.join(', ') || 'none'}`,
+    );
+  }
+  await reachStop(page, 'rebuilding');
+  const rebuilding = await click(page, aimOf(at.rebuilding, struck));
+  await session.screenshot(page, 'gates-15-rebuilding');
+  {
+    const { logs, work, workTicks, builders } = at.rebuilding.site;
+    session.check(
+      `at ${at.rebuilding.minute}, by day, settlers build the fallen segment again: its site panel reads its 2 logs, its work and its builder`,
+      rebuilding?.title === 'Palisade site' && rebuilding.rows.Logs === `${logs}/2` && rebuilding.rows.Work === `${Math.floor((work * 100) / workTicks)}%` && rebuilding.rows.Builders === String(builders) && builders === 1,
+      `${text(rebuilding)}; src/sim: ${JSON.stringify(at.rebuilding.site)}`,
+    );
+  }
+  await away(page);
+  await reachStop(page, 'rebuilt');
+  {
+    const now = await counted(page);
+    session.check(
+      `at ${at.rebuilt.minute} it stands again: the Stockpiles panel counts ${at.rebuilt.standing} segments and no site is left`,
+      now.segments === at.rebuilt.standing && at.rebuilt.standing === 32 && (await page.getByRole('status', { name: PALISADE_LABEL }).count()) === 0,
+      `Palisade segments ${now.segments}`,
+    );
+  }
+
+  await reachStop(page, 'opening');
+  const closedDay = pale(await session.screenshot(page, 'gates-16-closed-by-day'), `closed at ${at.opening.minute}`);
+  const morning = await click(page, aimOf(at.opening, GATE));
+  const opened = (await press(page, 'Open the gate')) && (await panelAfter(page, 'Doors', 'Open'));
+  await away(page);
+  const openDay = pale(await session.screenshot(page, 'gates-17-open-by-day'), `open at ${at.opening.minute}`);
+  session.check(
+    `at ${at.opening.minute} the Open button opens the closed gate`,
+    gateReads(morning, { gate: 'Yes', doors: 'Closed' }) && gateReads(opened, { gate: 'Yes', doors: 'Open' }),
+    `${text(morning)} | ${text(opened)}`,
+  );
+  session.check(
+    'by day a closed gate wears its pale bar across its stakes beside the lintel, and once open only the lintel, and a plain segment wears neither',
+    closedDay.gate > openDay.gate && openDay.gate > 0 && closedDay.plain === 0 && openDay.plain === 0,
+    `${closedDay.detail}; ${openDay.detail}`,
+  );
+  await reachStop(page, 'evening');
+  const openNight = pale(await session.screenshot(page, 'gates-18-open-at-night'), `open at ${at.evening.minute}`);
+  session.check(
+    'at night the gate\'s marks read as by day: the closed gate of day 7 shows its bar and lintel, the open gate of day 8 its lintel alone, and a plain segment neither',
+    closedNight.gate > openNight.gate && openNight.gate > 0 && closedNight.plain === 0 && openNight.plain === 0,
+    `${closedNight.detail}; ${openNight.detail}`,
+  );
+  await reachStop(page, 'shut');
+  await click(page, aimOf(at.shut, GATE));
+  const shutAgain = (await press(page, 'Close the gate')) && (await panelAfter(page, 'Doors', 'Closing'));
+  session.check(`at ${at.shut.minute}, with every settler in, the player closes the gate for the night`, gateReads(shutAgain, { gate: 'Yes', doors: 'Closing' }), text(shutAgain));
+  await away(page);
+
+  await reachStop(page, 'removal');
+  const beside = await click(page, aimOf(at.removal, BESIDE_STRUCK));
+  const removed = beside?.title === 'Palisade' && (await press(page, 'Remove the segment'));
+  await away(page);
+  session.check(
+    `at ${at.removal.minute}, while the stray of day 8 strikes (${struck}), the Remove button of the segment (${BESIDE_STRUCK}) beside it takes that one down`,
+    removed && (await counted(page)).segments === 31 && second.breaking[0].segment.join() === struck.join(),
+    `${text(beside)}; Palisade segments ${(await counted(page)).segments}; src/sim: (${struck}) at ${at.removal.site.health} of 40`,
+  );
+  await reachStop(page, 'fetching');
+  const fetching = await click(page, aimOf(at.fetching, 'Merek'));
+  await reachStop(page, 'carrying');
+  const carrying = await reads(page);
+  await reachStop(page, 'repairing');
+  const working = await reads(page);
+  await session.screenshot(page, 'gates-19-repairing');
+  session.check(
+    `at dawn Merek, who has no job, repairs the damaged segment: at ${at.fetching.minute} his panel reads \`Walking to fetch a log to repair the palisade\`, at ${at.carrying.minute} \`Carrying a log to repair the palisade\`, and at ${at.repairing.minute} \`Repairing the palisade\``,
+    settlerReads(fetching, 'Merek', 'Walking to fetch a log to repair the palisade') && settlerReads(carrying, 'Merek', 'Carrying a log to repair the palisade') && settlerReads(working, 'Merek', 'Repairing the palisade'),
+    `${text(fetching)} | ${text(carrying)} | ${text(working)}`,
+  );
+  await away(page);
+  const during = await click(page, aimOf(at.repairing, struck));
+  await reachStop(page, 'repaired');
+  const done = await reads(page);
+  await session.screenshot(page, 'gates-20-repaired');
+  session.check(
+    `the repair takes its 50 ticks: the segment reads ${at.repairing.site.health} of 40 at ${at.repairing.minute}, and 40 of 40 at ${at.repaired.minute}`,
+    during?.title === 'Palisade' && during.rows.Health === `${at.repairing.site.health} of 40` && at.repairing.site.health < 40 && done?.title === 'Palisade' && done.rows.Health === '40 of 40',
+    `${text(during)} | ${text(done)}; src/sim: done at ${repair.repaired?.minute}`,
+  );
+  await away(page);
+
+  await session.finishClips(play.context, page, [{ label: 'gates', spans: [[dayFrom, dayTo], [nightFrom, nightTo]], ...GATES_CLIP }]);
+  session.check('no page errors', play.errors.length === 0, play.errors.join(' | ') || 'none');
 };
 
 const SWEEP = Object.keys(SCENARIOS).filter((name) => !SCENARIOS[name].gpu);

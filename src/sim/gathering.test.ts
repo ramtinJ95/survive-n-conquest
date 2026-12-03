@@ -413,11 +413,12 @@ describe('a task', () => {
     rows[6] = '......T.........';
     const sim = simOn(rows, 4);
     const tree = at(sim.map, 6, 6);
-    // Villager 0 stands on land that no walk from the camp reaches, which nothing in play allows.
+    // Villager 0 stands on land that no walk from the camp reaches. Shut out, it looks for no work of its own, so it is asked here.
     sim.villagers.x[0] = 2.5;
     sim.villagers.y[0] = 15.5;
     applyCommand(sim, mark('chop', 6, 6));
     expect(sim.flow.next[tree]).not.toBe(-1);
+    expect(takeTask(sim, 0)).toBe(false);
 
     let heldByDay = 0;
     runUntil(sim, () => isNight(sim.tick), 2000, () => {

@@ -3,7 +3,7 @@ import { type Season, TICKS_PER_SECOND, dayIndexAt, seasonAt } from './calendar'
 import type { FlowField } from './flowField';
 import { BLOWS, NEVER_STRUCK, aim, listShambler, onTheHunt } from './combat';
 import { clearGrid, gridVillagers, villagerWithin } from './grid';
-import { type TileMap, clearWalk, stepAllowed, tileAt, walkable } from './map';
+import { type TileMap, clearWalkFenced, stepAllowedFenced, tileAt, walkable } from './map';
 import { hash, hashUnit } from './noise';
 import { SiteState } from './orders';
 import type { Sim } from './sim';
@@ -260,8 +260,9 @@ export function campSide(sim: Sim, x: number, y: number): Side {
  * One tick of a shambler's walk, `SHAMBLER_STEP` tiles from tile center to tile
  * center, in along the monsters' field or back along its trail. It stands on
  * the last tile of its walk before the camp's, beside the fire, at the tile it
- * came out on, and where a building now stands in its way. Where the next tile
- * of its walk in is a palisade segment it stands too, `Breaking` it.
+ * came out on, and where a building, or a palisade segment or gate, now stands
+ * in its way back. Where the next tile of its walk in is a palisade segment or
+ * gate it stands too, `Breaking` it.
  */
 function shamble(sim: Sim, row: number): void {
   const { map, monsterFlow, monsters } = sim;
@@ -277,7 +278,7 @@ function shamble(sim: Sim, row: number): void {
     if (back) {
       const here = tileAt(map, x[row]!, y[row]!);
       const apart = Math.max(Math.abs((here % size) - (to % size)), Math.abs(Math.floor(here / size) - Math.floor(to / size)));
-      if (here !== to && (apart > 1 || !stepAllowed(map, here, to))) return;
+      if (here !== to && (apart > 1 || !stepAllowedFenced(map, here, to, sim.segments))) return;
     } else if (to < 0 || to === monsterFlow.goal) {
       return;
     } else if (sim.segments[to] === 1) {
@@ -327,9 +328,10 @@ function enter(monsters: Monsters, row: number, tile: number): boolean {
 
 /**
  * One tick of an attacking shambler's chase: `SHAMBLER_STEP` straight toward
- * its target, until it stands within its blow's reach. While water, rock, or a
- * building lies on the straight way, it takes a step of its walk toward the
- * camp instead, where the sleepers it hunts lie, until the way is clear.
+ * its target, until it stands within its blow's reach. While water, rock, a
+ * building, or a palisade segment or gate lies on the straight way, it takes a
+ * step of its walk toward the camp instead, where the sleepers it hunts lie,
+ * until the way is clear.
  */
 function chase(sim: Sim, row: number): void {
   const { map, monsters, villagers } = sim;
@@ -339,7 +341,7 @@ function chase(sim: Sim, row: number): void {
   const dy = villagers.y[target]! - y[row]!;
   const distance = Math.sqrt(dx * dx + dy * dy);
   if (distance <= BLOWS.shambler.reach) return;
-  if (!clearWalk(map, x[row]!, y[row]!, villagers.x[target]!, villagers.y[target]!)) {
+  if (!clearWalkFenced(map, sim.segments, x[row]!, y[row]!, villagers.x[target]!, villagers.y[target]!)) {
     shamble(sim, row);
     return;
   }

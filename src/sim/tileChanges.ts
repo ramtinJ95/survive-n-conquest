@@ -1,5 +1,5 @@
 import { type FlowField, closeFlowTiles, openFlowTile, rebuildFlowField } from './flowField';
-import { type TileKind, walkable } from './map';
+import { TileKind, walkable } from './map';
 import type { Sim } from './sim';
 
 /** Int32 values per changed tile in `takeTileChanges`: tile, kind, tree, good, count, sown at, cut at. */
@@ -48,10 +48,70 @@ export function changeTile(sim: Sim, tile: number, kind: TileKind): void {
   forgetChanges(monsterFlow);
 }
 
-/** Brings both routes to the camp up to date after `count` tiles of `tiles` stopped settlers, their kinds already set. */
-export function closeTiles(sim: Sim, tiles: Int32Array, count: number): void {
-  closeFlowTiles(sim.map, sim.flow, tiles, count);
+/**
+ * The land each finished building cut off from the camp, whose villagers the
+ * settle after the finish moves to the camp's land. Scratch for that settle.
+ * Not part of the simulation's state.
+ */
+export interface LostLand {
+  /** The finish in which each tile was last cut off so, counted in `finishes`. */
+  readonly finish: Uint32Array;
+  finishes: number;
+}
+
+export function createLostLand(tiles: number): LostLand {
+  return { finish: new Uint32Array(tiles), finishes: 0 };
+}
+
+/**
+ * Brings both routes to the camp up to date after `count` tiles of `tiles`
+ * stopped settlers, their kinds already set, as a building finished. Where
+ * `strands` is false, the land that lost its walk with them is marked in
+ * `sim.lostLand`, so the villagers on it move to the camp's land, as on land
+ * that reached the camp only across a house's site. A palisade segment's finish
+ * strands them: it can shut a ring whose gates are closed, and a settler a
+ * closed ring shuts out stays where he stands.
+ */
+export function closeTiles(sim: Sim, tiles: Int32Array, count: number, strands: boolean): void {
+  const { flow, lostLand } = sim;
+  closeFlowTiles(sim.map, flow, tiles, count);
   closeFlowTiles(sim.map, sim.monsterFlow, tiles, count);
+  forgetChanges(sim.monsterFlow);
+  lostLand.finishes += 1;
+  for (let i = 0; !strands && i < flow.lostCount; i++) lostLand.finish[flow.lost[i]!] = lostLand.finishes;
+}
+
+/** Brings the monsters' field up to date after `count` tiles of `tiles` became segments that settlers walk, as a gate finished open. */
+export function closeToMonsters(sim: Sim, tiles: Int32Array, count: number): void {
+  closeFlowTiles(sim.map, sim.monsterFlow, tiles, count);
+  forgetChanges(sim.monsterFlow);
+}
+
+/** Opens a gate's tile to settlers: its kind turns `TileKind.Gate`, and only their field changes, since a gate stops monsters in every state. */
+export function openGateTile(sim: Sim, tile: number): void {
+  sim.map.kinds[tile] = TileKind.Gate;
+  noteTileChange(sim, tile);
+  openFlowTile(sim.map, sim.flow, tile);
+}
+
+/** Shuts `count` gate tiles of `tiles` to settlers: their kind turns `TileKind.Built`, and only the settlers' field changes. */
+export function shutGateTiles(sim: Sim, tiles: Int32Array, count: number): void {
+  for (let i = 0; i < count; i++) {
+    sim.map.kinds[tiles[i]!] = TileKind.Built;
+    noteTileChange(sim, tiles[i]!);
+  }
+  closeFlowTiles(sim.map, sim.flow, tiles, count);
+}
+
+/**
+ * Turns the tile of a gate that settlers walk to grass, its segment already
+ * off `sim.segments`. Settlers walk it as before, so only the monsters' field
+ * changes: the tile and the corners past it open to them.
+ */
+export function clearGateTile(sim: Sim, tile: number): void {
+  sim.map.kinds[tile] = TileKind.Grass;
+  noteTileChange(sim, tile);
+  openFlowTile(sim.map, sim.monsterFlow, tile);
   forgetChanges(sim.monsterFlow);
 }
 

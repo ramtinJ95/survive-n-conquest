@@ -10,7 +10,10 @@
  * camp's ground, an adult at the camp is fighting and anyone younger is fleeing
  * to the far edge of the camp. A levied man walks to a spearmaker's hut as a
  * task, then is marching to the camp center and standing at the camp, day and
- * night, or fighting on the levy's ground. A dead villager is on the map no more.
+ * night, or fighting on the levy's ground. A villager on land that closed
+ * gates cut off from the camp is shut out, by day and by night, levied or not:
+ * he takes no task and rests at the wall until a gate opens. A dead villager is
+ * on the map no more.
  */
 export const VillagerState = {
   Idle: 0,
@@ -26,6 +29,7 @@ export const VillagerState = {
   Fleeing: 10,
   Marching: 11,
   Standing: 12,
+  ShutOut: 13,
 } as const;
 export type VillagerState = (typeof VillagerState)[keyof typeof VillagerState];
 

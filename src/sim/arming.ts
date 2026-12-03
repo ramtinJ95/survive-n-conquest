@@ -60,5 +60,5 @@ function release(sim: Sim, id: number): void {
 const nothing = () => {};
 
 /** A levied man walking to a spearmaker's hut to take a spear, the last kind, which no idle villager is offered. */
-export const ARMING: TaskKind = { job: ANYONE, take, holds, work, release, refresh: nothing, reopen: nothing };
+export const ARMING: TaskKind = { job: ANYONE, take, holds, work, release, reopen: nothing };
 

@@ -145,7 +145,7 @@ const words: Record<string, Record<string, string[]>> = {
     'Last year': yearReadings,
   },
   site: { Work: values(ROW_WORDS.work) },
-  palisade: { Segment: values(ROW_WORDS.segment), Health: [ROW_WORDS.segment.health(SEGMENT_HEALTH)] },
+  palisade: { Segment: values(ROW_WORDS.segment), Gate: values(ROW_WORDS.gate), Doors: values(ROW_WORDS.doors), Health: [ROW_WORDS.segment.health(SEGMENT_HEALTH)] },
   shambler: { Doing: values(SHAMBLER_WORDS), Health: [`${SHAMBLER_HEALTH} of ${SHAMBLER_HEALTH}`] },
   ...Object.fromEntries(workshops.map((building) => [BUILDINGS[building].name, { Doing: [...workshopWords(building), ...anyone, ROW_WORDS.doing.nobody] }])),
 };

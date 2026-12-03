@@ -1,7 +1,7 @@
 import { Building, Job, jobAt, kindOf } from '../sim/buildings';
 import { Good, type Unit, stockpiled } from '../sim/goods';
 import type { TileMap } from '../sim/map';
-import { Claim, type Orders, SiteState } from '../sim/orders';
+import { Claim, type Orders, SiteState, SiteSwitch, switchedOn } from '../sim/orders';
 import { StoreKind, storeKind } from '../sim/stores';
 import { VillagerState } from '../sim/villagerState';
 import type { SimFrame } from '../frame';
@@ -32,15 +32,23 @@ const JOBS_SHOWN: readonly { readonly label: string }[] = [{ label: 'Settlers wi
 /** The row that counts the levied men, shown only while the levy stands. */
 export const LEVY_SHOWN = { label: 'Levied men' } as const;
 
-/** The row that counts the finished palisade segments, shown only while one stands. */
+/** The row that counts the finished palisade segments, gates among them, shown only while one stands. */
 export const PALISADE_SHOWN = { label: 'Palisade segments' } as const;
 
-/** The finished palisade segments. */
-export function segmentCount(orders: Orders): number {
+/** The row that counts the gates, shown only while one stands. */
+export const GATES_SHOWN = { label: 'Gates' } as const;
+
+/** The finished palisade segments, gates among them, and the gates. */
+export function palisadeCounts(orders: Orders): { readonly segments: number; readonly gates: number } {
   const { sites } = orders;
-  let count = 0;
-  for (let slot = 0; slot < sites.used; slot++) if (sites.kind[slot] === Building.Palisade && sites.state[slot] === SiteState.Built) count++;
-  return count;
+  let segments = 0;
+  let gates = 0;
+  for (let slot = 0; slot < sites.used; slot++) {
+    if (sites.kind[slot] !== Building.Palisade || sites.state[slot] !== SiteState.Built) continue;
+    segments++;
+    if (switchedOn(orders, slot, SiteSwitch.Gate)) gates++;
+  }
+  return { segments, gates };
 }
 
 /** The units of a good in the stores of each kind, from the units in each store by store id. */
@@ -99,7 +107,8 @@ export function stockpileTotals(map: TileMap, claims: Uint8Array): Record<Good, 
  * the firewood in woodsheds and at the camp as one total, the firewood in
  * homes as another, the spears in the spearmaker's huts, the settlers with and
  * without a job, the children, the finished palisade segments while one
- * stands, and the levied men while the levy stands.
+ * stands, the gates among them while one stands, and the levied men while the
+ * levy stands.
  */
 export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders) {
   const panel = document.createElement('section');
@@ -124,6 +133,8 @@ export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders)
   const [withJob, withoutJob, children] = JOBS_SHOWN.map(row);
   const segments = row(PALISADE_SHOWN);
   const segmentsName = segments.previousElementSibling as HTMLElement;
+  const gates = row(GATES_SHOWN);
+  const gatesName = gates.previousElementSibling as HTMLElement;
   const levied = row(LEVY_SHOWN);
   const leviedName = levied.previousElementSibling as HTMLElement;
   panel.append(title, list);
@@ -137,9 +148,11 @@ export function mountStockpiles(root: HTMLElement, map: TileMap, orders: Orders)
     SHOWN.forEach(({ good }, index) => setText(values[index]!, String(totals[good])));
   };
   const showSegments = () => {
-    const count = segmentCount(orders);
-    segmentsName.hidden = segments.hidden = count === 0;
-    setText(segments, String(count));
+    const count = palisadeCounts(orders);
+    segmentsName.hidden = segments.hidden = count.segments === 0;
+    setText(segments, String(count.segments));
+    gatesName.hidden = gates.hidden = count.gates === 0;
+    setText(gates, String(count.gates));
   };
   showSegments();
   show();

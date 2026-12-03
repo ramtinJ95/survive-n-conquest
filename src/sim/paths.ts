@@ -1,5 +1,5 @@
 import type { FlowField } from './flowField';
-import { DIRECTIONS, type TileMap, stepLength, stepTo, tileAt } from './map';
+import { DIRECTIONS, type TileMap, stepLength, stepTo, tileAt, walkable } from './map';
 import type { Sim } from './sim';
 import { type TileHeap, clearHeap, createTileHeap, popTile, pushTile } from './tileHeap';
 
@@ -17,6 +17,8 @@ export interface PathSearch {
   readonly settled: Uint32Array;
   readonly heap: TileHeap;
   searches: number;
+  /** A walk of 0 on every tile: the landmark of a search toward a tile that the landmark's own field does not reach. */
+  readonly noLandmark: Float64Array;
 }
 
 export function createPathSearch(tiles: number): PathSearch {
@@ -27,6 +29,7 @@ export function createPathSearch(tiles: number): PathSearch {
     settled: new Uint32Array(tiles),
     heap: createTileHeap(tiles),
     searches: 0,
+    noLandmark: new Float64Array(tiles),
   };
 }
 
@@ -53,11 +56,19 @@ function octile(dx: number, dy: number): number {
  * The walks of a flow field to any goal guide the search as a landmark: no walk
  * between two tiles is shorter than the gap between their walks to the goal.
  * The camp's field guides it almost straight along a route that leaves the camp.
+ * The landmark is a field that the same steps make, which segments stop, so a
+ * walk to its goal joins every tile it reaches: no walk leads from one of them
+ * to a walkable tile it does not reach, nor back, and the search ends at once.
+ * Toward a tile it does not reach, it guides nothing, and the search takes a
+ * walk of 0 everywhere as its landmark.
  */
 export function findPath(map: TileMap, landmark: FlowField, search: PathSearch, from: number, to: number): boolean {
   const { size } = map;
   const { walked, parent, reached, settled, heap } = search;
-  const landmarkWalk = landmark.walk;
+  const fromJoined = landmark.walk[from] !== Infinity;
+  const toJoined = landmark.walk[to] !== Infinity;
+  if (fromJoined !== toJoined && walkable(map, fromJoined ? to : from)) return false;
+  const landmarkWalk = toJoined ? landmark.walk : search.noLandmark;
   const current = ++search.searches;
   const toX = to % size;
   const toY = (to - toX) / size;

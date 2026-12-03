@@ -61,4 +61,4 @@ function release(sim: Sim, id: number): void {
 const nothing = () => {};
 
 /** Walking to a tailor's hut to put on a piece of clothing, after eating and stocking the home and before every other kind of work. */
-export const WEARING: TaskKind = { job: ANYONE, take, holds, work, release, refresh: nothing, reopen: nothing };
+export const WEARING: TaskKind = { job: ANYONE, take, holds, work, release, reopen: nothing };

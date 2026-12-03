@@ -18,7 +18,8 @@ import { Good, putDown, refreshStack } from '../sim/goods';
 import { NO_HOME } from '../sim/households';
 import { TileKind } from '../sim/map';
 import { Sex, nameOf } from '../sim/names';
-import { MAX_SITES, SiteState, SiteSwitch, applyOrder, createOrders } from '../sim/orders';
+import { MAX_SITES, SiteState, SiteSwitch, applyOrder, createOrders, setSiteHealth, setSiteSwitch } from '../sim/orders';
+import { refreshRepair } from '../sim/repairing';
 import { NO_STRAYS, type Sim, type StartingSettler, applyCommand, createSim, parseSettlers, populationFor, step } from '../sim/sim';
 import { STOCKING } from '../sim/stocking';
 import { CAMP_STORE, STORES } from '../sim/stores';
@@ -356,9 +357,22 @@ describe('the levy in the panels', () => {
     sim.villagers.x[0] = standing;
     sim.villagers.state[0] = VillagerState.Fighting;
     expect(row('Doing')).toBe('Levied, fighting a shambler');
+    sim.villagers.state[0] = VillagerState.ShutOut;
+    expect(row('Doing')).toBe('Levied, shut out by a closed gate');
     applyCommand(sim, { kind: 'ringBell' });
     sim.villagers.carried[0] = Good.Log;
     expect([row('Doing'), row('Carries')]).toEqual(['Idle', '1 log, spear']);
+  });
+
+  it('a settler a closed gate shuts out says so in his Doing row, by day and by night, whatever task he holds', () => {
+    const sim = createSim(generateOpen(), { villagers: 2, monsters: 0, animals: false, strayNight: NO_STRAYS });
+    const doing = () => settler(factsOf(sim), 0);
+    sim.villagers.state[0] = VillagerState.ShutOut;
+    expect(doing()).toBe('Shut out by a closed gate');
+    sim.villagers.task[0] = task(GATHERING);
+    expect(doing()).toBe('Shut out by a closed gate');
+    sim.tick += TICKS_PER_DAY / 2;
+    expect(doing()).toBe('Shut out by a closed gate');
   });
 });
 
@@ -1010,6 +1024,7 @@ describe('the panel of a palisade segment', () => {
       note: 'A segment of the palisade. Removed, its logs are lost.',
       rows: [
         { label: 'Segment', value: 'Built', buttons: [{ text: 'Remove', name: 'Remove the segment', disabled: false }] },
+        { label: 'Gate', value: 'No', buttons: [{ text: 'Make', name: 'Make a gate', disabled: false }] },
         { label: 'Health', value: '40 of 40' },
       ],
     });
@@ -1017,6 +1032,66 @@ describe('the panel of a palisade segment', () => {
     expect(command).toEqual({ kind: 'removeSegment', slot });
     applyCommand(sim, command);
     expect(keepSelection(selection, sim.orders)).toBeNull();
+  });
+
+  /**
+   * A finished segment on (24, 12), whose switches and tile kind each step sets as the simulation would: the Gate
+   * switch makes it a gate, its tile is `TileKind.Gate` while settlers may pass, and the Closed switch closes it.
+   */
+  function gateAt() {
+    const sim = createSim(mapFrom(Array.from({ length: 38 }, () => '.'.repeat(38)), SEED), { villagers: 0, monsters: 0 });
+    expect(applyCommand(sim, { kind: 'palisade', x0: 24, y0: 12, x1: 24, y1: 12 })).toMatchObject({ ok: true, tiles: 1 });
+    const anchor = at(sim.map, 24, 12);
+    const slot = sim.orders.siteOf[anchor]!;
+    finishBuilding(sim, slot);
+    const selection = { kind: 'building', slot, anchor } as const;
+    const set = (gate: boolean, closed: boolean, passable: boolean) => {
+      setSiteSwitch(sim.orders, slot, SiteSwitch.Gate, gate);
+      setSiteSwitch(sim.orders, slot, SiteSwitch.Closed, closed);
+      sim.map.kinds[anchor] = passable ? TileKind.Gate : TileKind.Built;
+      return readPanel(selection, factsOf(sim));
+    };
+    const rows = (panel: ReturnType<typeof readPanel>) =>
+      panel.rows.filter(({ label }) => label === 'Gate' || label === 'Doors').map(({ label, value, buttons }) => ({ label, value, buttons: buttons!.map(({ text, name }) => `${text}: ${name}`) }));
+    return { slot, set, rows };
+  }
+
+  it("reads a gate open, closing while its tile still lets settlers through, and closed, each with the switch that turns it back", () => {
+    const { slot, set, rows } = gateAt();
+    const open = set(true, false, true);
+    expect(open.title).toBe('Palisade');
+    expect(open.rows.map(({ label }) => label)).toEqual(['Segment', 'Gate', 'Doors', 'Health']);
+    expect(rows(open)).toEqual([
+      { label: 'Gate', value: 'Yes', buttons: ['Wall up: Wall up the gate'] },
+      { label: 'Doors', value: 'Open', buttons: ['Close: Close the gate'] },
+    ]);
+    expect(open.rows[2]!.buttons![0]!.press()).toEqual({ kind: 'setSwitch', slot, switch: SiteSwitch.Closed, on: true });
+    expect(open.rows[1]!.buttons![0]!.press()).toEqual({ kind: 'setSwitch', slot, switch: SiteSwitch.Gate, on: false });
+
+    const closing = set(true, true, true);
+    expect(rows(closing)).toEqual([
+      { label: 'Gate', value: 'Yes', buttons: ['Wall up: Wall up the gate'] },
+      { label: 'Doors', value: 'Closing', buttons: ['Open: Open the gate'] },
+    ]);
+    expect(closing.rows[2]!.buttons![0]!.press()).toEqual({ kind: 'setSwitch', slot, switch: SiteSwitch.Closed, on: false });
+
+    const closed = set(true, true, false);
+    expect(rows(closed)).toEqual([
+      { label: 'Gate', value: 'Yes', buttons: ['Wall up: Wall up the gate'] },
+      { label: 'Doors', value: 'Closed', buttons: ['Open: Open the gate'] },
+    ]);
+  });
+
+  it('reads a gate the player wants open as open before its tile opens, and a segment whose Gate switch went off as closing until its tile closes', () => {
+    const { slot, set, rows } = gateAt();
+    expect(rows(set(true, false, false))).toEqual([
+      { label: 'Gate', value: 'Yes', buttons: ['Wall up: Wall up the gate'] },
+      { label: 'Doors', value: 'Open', buttons: ['Close: Close the gate'] },
+    ]);
+    const walling = set(false, false, true);
+    expect(rows(walling)).toEqual([{ label: 'Gate', value: 'No, closing', buttons: ['Make: Make a gate'] }]);
+    expect(walling.rows[1]!.buttons![0]!.press()).toEqual({ kind: 'setSwitch', slot, switch: SiteSwitch.Gate, on: true });
+    expect(rows(set(false, true, false))).toEqual([{ label: 'Gate', value: 'No', buttons: ['Make: Make a gate'] }]);
   });
 });
 
@@ -1069,7 +1144,8 @@ describe('the panels of a shambler breaking a palisade segment', () => {
     for (let tick = 0; tick < 1000 && sim.orders.sites.health[segment.slot]! > 2; tick++) step(sim);
     expect([value(sim, shambler, 'Doing'), value(sim, segment, 'Health')]).toEqual(['Breaking the palisade', '2 of 40']);
     for (let tick = 0; tick < 1000 && sim.monsters.state[0] === MonsterState.Breaking; tick++) step(sim);
-    expect(keepSelection(segment, sim.orders)).toBeNull();
+    expect(keepSelection(segment, sim.orders)).toBe(segment);
+    expect(readPanel(segment, factsOf(sim)).kind).toBe('palisadeSite');
     expect(frameOf(sim).frame.segmentsFallen).toBe(1);
     expect(value(sim, shambler, 'Doing')).toBe('Walking to the settlement');
   });
@@ -1742,5 +1818,31 @@ describe("the camp's panel of the settlement's people", () => {
     die(sim, 2, Cause.Hunger);
     expect(sim.over).toBe(true);
     expect(people(sim)).toEqual(reading(0, 0, 0, '0 born, 3 died'));
+  });
+});
+
+describe('the panel of a settler repairing the palisade', () => {
+  it('reads the walk to the log, the walk with it to the segment, and the repair', () => {
+    const sim = createSim(generateOpen(), { villagers: 1, monsters: 0, animals: false, strayNight: NO_STRAYS });
+    applyCommand(sim, { kind: 'palisade', x0: 1, y0: 10, x1: 38, y1: 10 });
+    for (let slot = 0; slot < sim.orders.sites.used; slot++) if (sim.orders.sites.state[slot] === SiteState.Site) finishBuilding(sim, slot);
+    const pile = at(sim.map, 6, 30);
+    sim.map.stackGood[pile] = Good.Log;
+    sim.map.stackSize[pile] = 1;
+    refreshStack(sim, pile);
+    const slot = sim.orders.siteOf[at(sim.map, 20, 10)]!;
+    setSiteHealth(sim.orders, slot, 20);
+    refreshRepair(sim, slot);
+    const doing = new Set<string>();
+    for (let tick = 0; tick < 2000 && sim.orders.sites.health[slot] !== 40; tick++) {
+      step(sim);
+      doing.add(readPanel({ kind: 'villager', id: 0 }, factsOf(sim)).rows.find((row) => row.label === 'Doing')!.value);
+    }
+    expect(sim.orders.sites.health[slot]).toBe(40);
+    expect([...doing].filter((words) => words.includes('repair') || words.includes('Repair'))).toEqual([
+      'Walking to fetch a log to repair the palisade',
+      'Carrying a log to repair the palisade',
+      'Repairing the palisade',
+    ]);
   });
 });

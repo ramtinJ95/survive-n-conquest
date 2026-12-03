@@ -11,6 +11,7 @@ import { type FlowField, createFlowField } from './flowField';
 import { type Fields, createFields } from './fields';
 import { type Foraging, createForaging } from './foraging';
 import { frost, frostTick } from './frost';
+import { type Gates, closeGates, createGates } from './gates';
 import { type Gathering, createGathering } from './gathering';
 import { type GoodsState, type PutDownSearch, createGoodsState, createPutDownSearch, refreshStack, spoilGoods } from './goods';
 import { type Households, MAX_HOUSEHOLDS, NO_HOME, NO_VILLAGER, addMember, createHouseholds, formHousehold } from './households';
@@ -22,11 +23,12 @@ import { type TileMap, copyMap } from './map';
 import { MAX_MONSTERS, type Monsters, createMonsters, moveMonsters } from './monsters';
 import { MAX_SITES, type OrderCommand, type OrderOutcome, type Orders, type SiteSwitch, applyOrder, createOrders } from './orders';
 import { type PathSearch, createPathSearch } from './paths';
+import { type Repairs, createRepairs } from './repairing';
 import { CAMP_FOOD, type Stores, createStores } from './stores';
-import { reachTasks, refreshTasks, reopenTasks } from './tasks';
+import { type RefreshMarks, createRefreshMarks, reachTasks, refreshTasks, reopenTasks } from './tasks';
 import { Sex, freeName } from './names';
-import { type TileChanges, createTileChanges } from './tileChanges';
-import { type Villagers, addVillager, createVillagers, moveVillagers, startingNames, stopFallenTasks } from './villagers';
+import { type LostLand, type TileChanges, createLostLand, createTileChanges } from './tileChanges';
+import { type Villagers, addVillager, createVillagers, moveVillagers, settleShutGates, startingNames, stopFallenTasks } from './villagers';
 import { type WorkplaceYears, createWorkplaceYears, turnWorkplaceYears } from './workplaceYears';
 import { type Workshops, createWorkshops } from './workshops';
 
@@ -247,6 +249,8 @@ export interface Tally {
   lost: number;
   /** Palisade segments that shamblers' blows felled. */
   segmentsFallen: number;
+  /** Damaged palisade segments settlers repaired, each with 1 log. */
+  segmentsRepaired: number;
 }
 
 export interface Sim {
@@ -263,10 +267,13 @@ export interface Sim {
    * palisade is drawn.
    */
   readonly monsterFlow: FlowField;
-  /** 1 on each tile where a finished palisade segment stands, shared with `monsterFlow`. */
+  /** 1 on each tile where a finished palisade segment or gate stands, shared with `monsterFlow`. */
   readonly segments: Uint8Array;
+  readonly gates: Gates;
   /** Scratch for the side rule of a shambler's victim. Not part of the simulation's state. */
   readonly regions: Regions;
+  /** The regions of the land settlers walk, open gates included, for a villager that closed gates shut out. */
+  readonly landRegions: Regions;
   readonly tileChanges: TileChanges;
   readonly villagers: Villagers;
   readonly households: Households;
@@ -279,6 +286,7 @@ export interface Sim {
   readonly shamblerGrid: Grid;
   readonly orders: Orders;
   readonly siteTasks: SiteTasks;
+  readonly repairs: Repairs;
   readonly gathering: Gathering;
   readonly foraging: Foraging;
   readonly fields: Fields;
@@ -288,6 +296,8 @@ export interface Sim {
   readonly stores: Stores;
   readonly putDownSearch: PutDownSearch;
   readonly pathSearch: PathSearch;
+  readonly lostLand: LostLand;
+  readonly refreshMarks: RefreshMarks;
   /** Scratch for `fillPlaces`: the workers it counts at each site slot. Not part of the simulation's state. */
   readonly workers: Uint8Array;
   readonly tally: Tally;
@@ -370,7 +380,9 @@ export function createSim(source: TileMap, population: Population): Sim {
     flow,
     monsterFlow: createFlowField(map, camp, segments),
     segments,
+    gates: createGates(),
     regions: createRegions(map.size * map.size),
+    landRegions: createRegions(map.size * map.size),
     tileChanges: createTileChanges(map.size * map.size),
     villagers,
     households,
@@ -381,6 +393,7 @@ export function createSim(source: TileMap, population: Population): Sim {
     shamblerGrid: createGrid(map.size, MAX_MONSTERS),
     orders: createOrders(map, camp),
     siteTasks: createSiteTasks(map.size),
+    repairs: createRepairs(map.size),
     gathering: createGathering(map),
     foraging: createForaging(map.size * map.size),
     fields: createFields(map.size, frostTick(map.seed, 0)),
@@ -390,6 +403,8 @@ export function createSim(source: TileMap, population: Population): Sim {
     stores: createStores(population.campFood ?? CAMP_FOOD),
     putDownSearch: createPutDownSearch(map.size * map.size),
     pathSearch: createPathSearch(map.size * map.size),
+    lostLand: createLostLand(map.size * map.size),
+    refreshMarks: createRefreshMarks(map.size * map.size),
     workers: new Uint8Array(MAX_SITES),
     tally: {
       felled: 0, quarried: 0, stocked: 0, delivered: 0, built: 0, meals: 0, missed: 0, carriedHome: 0, died: 0,
@@ -409,6 +424,7 @@ export function createSim(source: TileMap, population: Population): Sim {
       killed: 0,
       shamblersKilled: 0,
       segmentsFallen: 0,
+      segmentsRepaired: 0,
     },
     thisYear: { born: 0, died: 0 },
     workplaceYears: createWorkplaceYears(),
@@ -484,8 +500,9 @@ export function applyCommand(sim: Sim, command: Command): OrderOutcome | undefin
  * which land gained walks to the camp, and then the steps of `DAWN` run in
  * their order. A step whose tick ends on the first tick of a calendar year
  * starts the year's births and deaths, and its ripe and killed field tiles, from 0, so what ran in it counts in the
- * year before. Then the villagers move, the grid of villagers lists where they
- * stand, and the animals and the monsters move, and at a dusk the night's
+ * year before. Then the villagers move, each closing gate that nobody stands
+ * on shuts, the grid of villagers lists where they stand, and the animals and
+ * the monsters move, and at a dusk the night's
  * strays come out. The blows land last, once every unit has moved, so reach is
  * measured where the frame draws them, and every blow of the tick lands before
  * anyone it kills dies. Once the settlement has died out, nothing runs.
@@ -506,6 +523,7 @@ export function step(sim: Sim): void {
     for (let at = 0; at < DAWN.length; at++) DAWN[at]!(sim);
   }
   moveVillagers(sim, night);
+  if (sim.gates.closingCount > 0 && closeGates(sim)) settleShutGates(sim);
   if (sim.flow.gainedCount > 0) reachTasks(sim);
   gridVillagers(sim);
   moveAnimals(sim, dawn);
