@@ -11959,7 +11959,7 @@ const SQUAD_LINES = {
   section: { tile: [124, 127], status: 'Posted at a section of the palisade.', post: 'A section of the palisade' },
   corner: { tile: [130, 130], status: 'Posted at a section of the palisade.', post: 'A section of the palisade' },
   gap: { tile: [125, 130], status: 'Posted at the gap.', post: 'A gap' },
-  ground: { tile: [125, 133], status: 'Posted on open ground.', post: 'Open ground' },
+  ground: { tile: [120, 128], status: 'Posted on open ground.', post: 'Open ground' },
 };
 const SQUADS_STOPS = {
   built: { day: 4, time: '16:00', gate: SQUAD_GATE, palisade: [...LAST_TILE, ...LAST_TILE], pick: [SQUAD_GATE] },
@@ -11976,7 +11976,7 @@ const SQUADS_STOPS = {
   atSection: { day: 8, time: '06:30', post: SQUAD_LINES.corner.tile, pick: SQUAD_MEN },
   atCorner: { day: 8, time: '07:00', remove: GAP_SEGMENT, post: SQUAD_LINES.gap.tile, pick: [GAP_SEGMENT, ...SQUAD_MEN] },
   atGap: { day: 8, time: '07:30', post: SQUAD_LINES.ground.tile, pick: SQUAD_MEN },
-  atGround: { day: 8, time: '08:00' },
+  atGround: { day: 8, time: '08:30' },
 };
 /** The squad's panel before and after a post, and its words while its men walk to their line and once they stand on it. */
 const SQUAD_PANEL = { title: 'Levy, first squad', note: 'Right-click a tile to post it.', takeOff: 'Take the squad off its post', walking: 'Walking to its post', holding: 'Holding its post' };
@@ -12339,15 +12339,15 @@ SCENARIOS.squads = async (session) => {
   await lineMarks(page, at.atGap, 'squads-10-line-at-a-gap', `at ${at.atGap.minute}`);
   const toGround = await postLine(at.atGap, SQUAD_LINES.ground);
   await reachStop(page, 'atGround');
-  await lineHeld(page, at.atGround, SQUAD_LINES.ground.post, `at ${at.atGround.minute}, on open ground south of the gap,`);
+  await lineHeld(page, at.atGround, SQUAD_LINES.ground.post, `at ${at.atGround.minute}, on open ground west of the ring,`);
   await lineMarks(page, at.atGround, 'squads-11-line-on-open-ground', `at ${at.atGround.minute}`);
   const corner = lineOf(at.atCorner);
   session.check(
-    'on day 8 a click on one of its men selects the squad, each right-click posts it as its status line says, and src/sim lays the lines: along the west side, round the south east corner, through the gap the Remove button opens, and across the way south on open ground',
+    'on day 8 a click on one of its men selects the squad, each right-click posts it as its status line says, and src/sim lays the lines: along the west side, round the south east corner, through the gap the Remove button opens, and across the way west on open ground outside the ring',
     [toSection, toCorner, toGap, toGround].every(({ selected, after }) => selected && after?.rows?.Doing === SQUAD_PANEL.walking) &&
       [[toSection, 'section'], [toCorner, 'corner'], [toGap, 'gap'], [toGround, 'ground']].every(([{ line }, name]) => line === SQUAD_LINES[name].status) &&
       lineOf(at.atSection).every(([x]) => x === 124) && corner.some(([x, y]) => x === 130 && y < 130) && corner.some(([x, y]) => y === 130 && x < 130) && removed &&
-      lineOf(at.atGap).some((tile) => tile.join() === GAP_SEGMENT.join()) && lineOf(at.atGround).every(([, y]) => y === SQUAD_LINES.ground.tile[1]),
+      lineOf(at.atGap).some((tile) => tile.join() === GAP_SEGMENT.join()) && lineOf(at.atGround).every(([x]) => x === SQUAD_LINES.ground.tile[0]),
     [['section', toSection, at.atSection], ['corner', toCorner, at.atCorner], ['gap', toGap, at.atGap], ['ground', toGround, at.atGround]].map(([name, { man, line, after }, stop]) => `${name}: by ${man}, "${line}", ${after?.rows?.Doing}; ${describeLine(stop)}`).join(' | ') + `; removed (${GAP_SEGMENT}) ${removed}`,
   );
 
