@@ -313,13 +313,18 @@ export const PALISADE_LOOK = {
   colors: { stake: 0x7a5a3a, point: 0xe8d7b0, rail: 0x3a2818 },
 };
 
-/** A palisade segment, with no model behind it, standing on the origin and centered on its tile. */
-export function palisadeShape(): BufferGeometry {
+/**
+ * A palisade segment, with no model behind it, standing on the origin and centered on its tile. An open gate's
+ * segment lacks its middle column of stakes and the rail over it, so a way through it runs along z.
+ */
+export function palisadeShape(open = false): BufferGeometry {
   const { side, stakes, height, point, rail, colors } = PALISADE_LOOK;
   const width = side / stakes;
+  const middle = (stakes - 1) / 2;
   const parts: BufferGeometry[] = [];
   for (let row = 0; row < stakes; row++) {
     for (let column = 0; column < stakes; column++) {
+      if (open && column === middle) continue;
       const x = -side / 2 + width * (column + 0.5);
       const z = -side / 2 + width * (row + 0.5);
       parts.push(colored(new BoxGeometry(width * 0.92, height, width * 0.92).translate(x, height / 2, z), colors.stake));
@@ -327,9 +332,25 @@ export function palisadeShape(): BufferGeometry {
     }
   }
   const out = side + rail.thickness;
-  parts.push(colored(new BoxGeometry(out, rail.thickness, out).translate(0, rail.height, 0), colors.rail));
+  if (!open) parts.push(colored(new BoxGeometry(out, rail.thickness, out).translate(0, rail.height, 0), colors.rail));
+  else {
+    const across = width * middle + rail.thickness / 2;
+    for (const x of [-1, 1]) parts.push(colored(new BoxGeometry(across, rail.thickness, out).translate((x * (side + rail.thickness - across)) / 2, rail.height, 0), colors.rail));
+  }
   return mergeGeometries(parts);
 }
+
+/**
+ * The marks of a gate, pale, unlit and drawn past the fog, so they read by day
+ * and at midnight: a lintel along the line of the palisade over its stakes'
+ * points, which every gate wears and an open gate's way runs under, and a bar
+ * across both faces of its stakes, which only a closed gate wears.
+ */
+export const GATE_LOOK = {
+  color: '#f4efe0',
+  lintel: { length: 1.12, height: 0.2, depth: 0.3 },
+  bar: { length: 1.04, height: 0.16, depth: 1.1, y: 0.5 },
+};
 
 /** A wooden spear lying along x: a pale shaft of the logs' wood with a dark, fire-hardened point at +x, with no model behind it. */
 export function spearShape(): BufferGeometry {

@@ -12,11 +12,12 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BUILDINGS, Building, type BuildingName, SEGMENT_HEALTH, kindOf, siteMidX, siteMidY, siteX0, siteY0 } from '../sim/buildings';
-import type { TileMap } from '../sim/map';
-import { MAX_SITES, type Orders, SiteState, type Sites } from '../sim/orders';
+import { TileKind, type TileMap } from '../sim/map';
+import { MAX_SITES, type Orders, SiteState, SiteSwitch, type Sites, switchedOn } from '../sim/orders';
 import {
   BARN_LOOK,
   FARM_LOOK,
+  GATE_LOOK,
   HUT_LOOK,
   LODGE_LOOK,
   PALISADE_LOOK,
@@ -185,6 +186,41 @@ function damageMarks(): InstancedMesh {
   return mesh;
 }
 
+/** One of the marks of the gates, unlit and past the fog like the damage mark, at most one on each gate. */
+function gateMarks(name: string, { length, height, depth }: { readonly length: number; readonly height: number; readonly depth: number }): InstancedMesh {
+  const material = new MeshBasicMaterial({ color: GATE_LOOK.color, toneMapped: false, fog: false });
+  const mesh = new InstancedMesh(new BoxGeometry(length, height, depth), material, MAX_SITES);
+  mesh.name = name;
+  mesh.count = 0;
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
+/** The open gates' segments, each without its middle stakes, on the footing a segment stands on. */
+function openGates(): InstancedMesh {
+  const half = PALISADE_LOOK.side / 2;
+  const footing = new BoxGeometry(2 * (half - FOOTING.inset), FOOTING.depth, 2 * (half - FOOTING.inset)).translate(0, -FOOTING.depth / 2, 0);
+  const material = shapeMaterial();
+  material.side = DoubleSide;
+  return instanced('palisade-open-gates', mergeGeometries([palisadeShape(true), colored(footing, FOOTING.color)]), material);
+}
+
+/** Whether a palisade segment, a site or finished, stands on the tile (x, y). */
+function palisadeOn(orders: Orders, x: number, y: number): boolean {
+  const { size, siteOf, sites } = orders;
+  if (x < 0 || y < 0 || x >= size || y >= size) return false;
+  const slot = siteOf[y * size + x]!;
+  return slot >= 0 && sites.kind[slot] === Building.Palisade && sites.state[slot] !== SiteState.Free;
+}
+
+/** Whether the palisade runs along z through the segment in `slot`: it does when a segment stands north or south of it and none east or west. */
+function runsAlongZ(orders: Orders, slot: number): boolean {
+  const x = siteX0(orders.sites, slot);
+  const y = siteY0(orders.sites, slot);
+  if (palisadeOn(orders, x - 1, y) || palisadeOn(orders, x + 1, y)) return false;
+  return palisadeOn(orders, x, y - 1) || palisadeOn(orders, x, y + 1);
+}
+
 /** One kind's building and scaffold meshes, and the height above which a finished one is never cut. */
 function meshesOf(name: BuildingName, { shape, walls }: Look) {
   shape.computeBoundingBox();
@@ -229,7 +265,11 @@ export function createSites(map: TileMap, shapes: Shapes) {
   const look = looks(shapes);
   const kinds = Object.values(Building).map((building) => meshesOf(BUILDINGS[building].name, look[building]));
   const damage = damageMarks();
+  const lintels = gateMarks('palisade-gate-lintels', GATE_LOOK.lintel);
+  const bars = gateMarks('palisade-gate-bars', GATE_LOOK.bar);
+  const open = openGates();
   const pose = new Object3D();
+  const lintelHeight = PALISADE_LOOK.height + PALISADE_LOOK.point / 2 + GATE_LOOK.lintel.height / 2;
 
   /** Redraws every site and building from the orders. */
   const show = (orders: Orders) => {
@@ -239,6 +279,9 @@ export function createSites(map: TileMap, shapes: Shapes) {
       kind.underWork = 0;
     }
     let damaged = 0;
+    let gates = 0;
+    let opened = 0;
+    let barred = 0;
     for (let slot = 0; slot < MAX_SITES; slot++) {
       const state = sites.state[slot]!;
       const work = sites.work[slot]!;
@@ -247,12 +290,32 @@ export function createSites(map: TileMap, shapes: Shapes) {
       const { workTicks } = kindOf(sites, slot);
       pose.position.set(siteMidX(sites, slot) - half, floorOf(map, sites, slot), siteMidY(sites, slot) - half);
       pose.updateMatrix();
-      kind.building.setMatrixAt(kind.count, pose.matrix);
-      kind.rise.setX(kind.count, state === SiteState.Built ? kind.top + 1 : heightShareAt(Math.min(work, workTicks) / workTicks, kind.walls) * kind.top);
-      kind.count++;
+      const segment = state === SiteState.Built && sites.kind[slot] === Building.Palisade;
+      const passable = segment && map.kinds[siteY0(sites, slot) * map.size + siteX0(sites, slot)] === TileKind.Gate;
+      if (passable || (segment && switchedOn(orders, slot, SiteSwitch.Gate))) {
+        pose.rotation.y = runsAlongZ(orders, slot) ? Math.PI / 2 : 0;
+        pose.position.y += lintelHeight;
+        pose.updateMatrix();
+        lintels.setMatrixAt(gates++, pose.matrix);
+        pose.position.y -= lintelHeight;
+        if (!passable) {
+          pose.position.y += GATE_LOOK.bar.y;
+          pose.updateMatrix();
+          bars.setMatrixAt(barred++, pose.matrix);
+          pose.position.y -= GATE_LOOK.bar.y;
+        }
+        pose.updateMatrix();
+      }
+      if (passable) open.setMatrixAt(opened++, pose.matrix);
+      else {
+        kind.building.setMatrixAt(kind.count, pose.matrix);
+        kind.rise.setX(kind.count, state === SiteState.Built ? kind.top + 1 : heightShareAt(Math.min(work, workTicks) / workTicks, kind.walls) * kind.top);
+        kind.count++;
+      }
+      pose.rotation.y = 0;
       if (state === SiteState.Site) kind.scaffold.setMatrixAt(kind.underWork++, pose.matrix);
       const health = sites.health[slot]!;
-      if (state === SiteState.Built && sites.kind[slot] === Building.Palisade && health < SEGMENT_HEALTH) {
+      if (segment && health < SEGMENT_HEALTH) {
         const { least, most } = DAMAGE_MARK;
         pose.position.y += PALISADE_LOOK.rail.height;
         pose.scale.y = least + ((most - least) * (SEGMENT_HEALTH - health)) / SEGMENT_HEALTH;
@@ -263,6 +326,12 @@ export function createSites(map: TileMap, shapes: Shapes) {
     }
     damage.count = damaged;
     damage.instanceMatrix.needsUpdate = true;
+    lintels.count = gates;
+    lintels.instanceMatrix.needsUpdate = true;
+    bars.count = barred;
+    bars.instanceMatrix.needsUpdate = true;
+    open.count = opened;
+    open.instanceMatrix.needsUpdate = true;
     for (const { building, scaffold, rise, count, underWork } of kinds) {
       building.count = count;
       building.instanceMatrix.needsUpdate = true;
@@ -279,6 +348,12 @@ export function createSites(map: TileMap, shapes: Shapes) {
     scaffolds: kinds.map(({ scaffold }) => scaffold),
     /** The marks of the damaged palisade segments. */
     damage,
+    /** The lintel over each gate. */
+    lintels,
+    /** The bar across each closed gate. */
+    bars,
+    /** The open gates' segments, which the palisade's mesh leaves out. */
+    open,
     show,
   };
 }

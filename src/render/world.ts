@@ -1,7 +1,7 @@
 import { type Material, MathUtils, Scene, Vector4 } from 'three';
 import { TICKS_PER_DAY } from '../sim/calendar';
 import { campTile } from '../sim/camp';
-import { type TileKind, WATER_LEVEL, heightAt, type TileMap } from '../sim/map';
+import { TileKind, WATER_LEVEL, heightAt, type TileMap } from '../sim/map';
 import { type OrderChanges, applyOrderChanges, createOrders } from '../sim/orders';
 import { createFieldTiles, frozenAt } from '../sim/fields';
 import { frostTick } from '../sim/frost';
@@ -71,7 +71,7 @@ export function createWorld(map: TileMap, shapes: Shapes) {
   scene.add(goods.group);
 
   const sites = createSites(map, shapes);
-  scene.add(...sites.buildings, ...sites.scaffolds, sites.damage);
+  scene.add(...sites.buildings, ...sites.scaffolds, sites.damage, sites.lintels, sites.bars, sites.open);
 
   const marks = createOrderMarks(map, terrain.material as Material, (tile, out) => treeTop(map, tile, out), rig.target);
   scene.add(...marks.meshes);
@@ -91,11 +91,13 @@ export function createWorld(map: TileMap, shapes: Shapes) {
 
   /** Applies tile changes from the simulation, as `takeTileChanges` groups them, to the map and the scene. */
   const changeTiles = (groups: Int32Array) => {
+    let gateMoved = false;
     for (let i = 0; i < groups.length; i += TILE_CHANGE_STRIDE) {
       const tile = groups[i]!;
       const kind = groups[i + 1]! as TileKind;
       const tree = groups[i + 2]!;
       const reshaped = map.kinds[tile] !== kind;
+      gateMoved ||= reshaped && (kind === TileKind.Gate || map.kinds[tile] === TileKind.Gate);
       const felled = map.trees[tile] !== tree;
       const stacked = map.stackGood[tile] !== groups[i + 3] || map.stackSize[tile] !== groups[i + 4];
       map.kinds[tile] = kind;
@@ -111,6 +113,7 @@ export function createWorld(map: TileMap, shapes: Shapes) {
       if (reshaped || felled || stacked) scenery.refresh(tile);
       if (stacked) goods.refresh(tile);
     }
+    if (gateMoved) sites.show(orders);
   };
 
   /** Applies order changes from the simulation to this copy of the orders and to the marks. */

@@ -1,9 +1,10 @@
 import { MeshBasicMaterial } from 'three';
 import { describe, expect, it } from 'vitest';
 import { BUILDINGS, Building, SEGMENT_HEALTH } from '../sim/buildings';
+import { TileKind } from '../sim/map';
 import { generateMap } from '../sim/mapgen';
-import { SiteState, createOrders } from '../sim/orders';
-import { TAILOR_LOOK, lodgeShape, primitiveShapes, tailorShape, woodshedShape } from './shapes';
+import { SiteState, SiteSwitch, createOrders, setSiteSwitch } from '../sim/orders';
+import { PALISADE_LOOK, TAILOR_LOOK, lodgeShape, palisadeShape, primitiveShapes, tailorShape, woodshedShape } from './shapes';
 import { createSites } from './sites';
 
 const SIZE = 64;
@@ -244,5 +245,93 @@ describe('sites and houses', () => {
     orders.sites.health[1] = SEGMENT_HEALTH;
     show(orders);
     expect(damage.count).toBe(0);
+  });
+
+  /** Three finished segments in a row on (20..22, 30), and a fourth alone in a column with a site north of it on (40, 29..30). */
+  function palisade() {
+    const map = generateMap(7, SIZE);
+    const orders = createOrders(map);
+    const sites = createSites(map, primitiveShapes());
+    const place = (slot: number, x: number, y: number, state: SiteState) => {
+      orders.sites.x[slot] = x;
+      orders.sites.y[slot] = y;
+      orders.sites.kind[slot] = Building.Palisade;
+      orders.sites.state[slot] = state;
+      orders.sites.work[slot] = 1;
+      orders.sites.health[slot] = state === SiteState.Built ? SEGMENT_HEALTH : 0;
+      orders.siteOf[y * SIZE + x] = slot;
+      orders.sites.used = Math.max(orders.sites.used, slot + 1);
+    };
+    for (const slot of [0, 1, 2]) place(slot, 20 + slot, 30, SiteState.Built);
+    place(3, 40, 30, SiteState.Built);
+    place(4, 40, 29, SiteState.Site);
+    const tile = (slot: number) => orders.sites.y[slot]! * SIZE + orders.sites.x[slot]!;
+    for (const slot of [0, 1, 2, 3]) map.kinds[tile(slot)] = TileKind.Built;
+    const gate = (slot: number, passable: boolean) => {
+      setSiteSwitch(orders, slot, SiteSwitch.Gate, true);
+      map.kinds[tile(slot)] = passable ? TileKind.Gate : TileKind.Built;
+    };
+    return { orders, sites, gate, palisades: sites.buildings[Building.Palisade]! };
+  }
+  const at = (matrices: ArrayLike<number>, index: number) => Array.from(matrices).slice(index * 16, index * 16 + 16);
+
+  it('draws no mark on a plain segment, an unlit lintel above the points of every gate, an unlit bar across a closed one, and an open one without its middle stakes, out of the segment mesh', () => {
+    const { orders, sites, gate, palisades } = palisade();
+    sites.show(orders);
+    expect([palisades.count, sites.open.count, sites.lintels.count, sites.bars.count]).toEqual([5, 0, 0, 0]);
+    expect(sites.lintels.material).toBeInstanceOf(MeshBasicMaterial);
+    expect(sites.lintels.material).toMatchObject({ toneMapped: false, fog: false });
+    expect(sites.bars.material).toBeInstanceOf(MeshBasicMaterial);
+    expect(sites.bars.material).toMatchObject({ toneMapped: false, fog: false });
+
+    gate(1, false);
+    sites.show(orders);
+    expect([palisades.count, sites.open.count, sites.lintels.count, sites.bars.count]).toEqual([5, 0, 1, 1]);
+    const segment = at(palisades.instanceMatrix.array, 1);
+    const lintel = at(sites.lintels.instanceMatrix.array, 0);
+    expect([lintel[12], lintel[14]]).toEqual([segment[12], segment[14]]);
+    expect(lintel[13]! - segment[13]!).toBeGreaterThan(PALISADE_LOOK.height + PALISADE_LOOK.point / 2);
+    const bar = at(sites.bars.instanceMatrix.array, 0);
+    expect([bar[12], bar[14]]).toEqual([segment[12], segment[14]]);
+    expect(bar[13]! - segment[13]!).toBeLessThan(PALISADE_LOOK.height);
+
+    gate(1, true);
+    sites.show(orders);
+    expect([palisades.count, sites.open.count, sites.lintels.count, sites.bars.count]).toEqual([4, 1, 1, 0]);
+    const opened = at(sites.open.instanceMatrix.array, 0);
+    expect([opened[12], opened[13], opened[14]]).toEqual([segment[12], segment[13], segment[14]]);
+    expect(Array.from(palisades.instanceMatrix.array.slice(0, 4 * 16)).filter((_, index) => index % 16 === 12)).not.toContain(segment[12]);
+  });
+
+  it("opens a gate's way across the line of its palisade: along z in a row, along x in a column", () => {
+    const { orders, sites, gate } = palisade();
+    gate(1, true);
+    gate(3, true);
+    sites.show(orders);
+    const [row, column] = [0, 1].map((index) => at(sites.open.instanceMatrix.array, index));
+    expect(row![0]).toBeCloseTo(1);
+    expect(column![0]).toBeCloseTo(0);
+    expect(Math.abs(column![2]!)).toBeCloseTo(1);
+    expect(at(sites.lintels.instanceMatrix.array, 1)[0]).toBeCloseTo(0);
+
+    const half = PALISADE_LOOK.side / PALISADE_LOOK.stakes / 2;
+    const reach = (geometry: ReturnType<typeof palisadeShape>) => {
+      const position = geometry.getAttribute('position');
+      let nearest = Infinity;
+      for (let corner = 0; corner < position.count; corner++) nearest = Math.min(nearest, Math.abs(position.getX(corner)));
+      return nearest;
+    };
+    expect(reach(palisadeShape())).toBe(0);
+    expect(reach(palisadeShape(true))).toBeGreaterThanOrEqual(half - 1e-6);
+  });
+
+  it('marks a damaged gate open or closed with the same band as a segment', () => {
+    const { orders, sites, gate } = palisade();
+    gate(0, true);
+    gate(1, false);
+    orders.sites.health[0] = SEGMENT_HEALTH - 2;
+    orders.sites.health[1] = SEGMENT_HEALTH - 2;
+    sites.show(orders);
+    expect(sites.damage.count).toBe(2);
   });
 });
