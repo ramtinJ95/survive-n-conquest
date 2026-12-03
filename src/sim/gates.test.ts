@@ -15,6 +15,8 @@ import { GATHERING } from './gathering';
 import { Sex } from './names';
 import { NO_STRAYS, type Population, type Sim, applyCommand, createSim, step } from './sim';
 import { TASK_KINDS } from './tasks';
+import { SUPPLYING } from './supplying';
+import { MAX_PATH } from './paths';
 import { Leave, NO_TASK, VillagerState } from './villagerState';
 import { at, mapFrom } from './testMaps';
 
@@ -288,6 +290,31 @@ describe('a gate', () => {
     expect(Array.from(sim.flow.walk)).toEqual(Array.from(createFlowField(map, sim.camp).walk));
     expect(Array.from(sim.monsterFlow.walk)).toEqual(Array.from(createFlowField(map, sim.camp, sim.segments.slice()).walk));
     expect(offSteps(sim.map, sim.flow)).toEqual([]);
+  });
+});
+
+describe('a route across a gate that shuts', () => {
+  it('is planned again where its walker meets the gate, who goes round through a gap and onto no gate', () => {
+    const sim = createSim(mapFrom(grass(40)), { ...ALONE, villagers: 1 });
+    standing(sim, palisade(1, 10, 38, 10));
+    turn(sim, 20, 10, SiteSwitch.Gate, true);
+    const gate = at(sim.map, 20, 10);
+    const pile = at(sim.map, 20, 4);
+    sim.map.stackGood[pile] = Good.Log;
+    sim.map.stackSize[pile] = 2;
+    refreshStack(sim, pile);
+    applyCommand(sim, palisade(20, 30));
+    const site = slotAt(sim, 20, 30);
+    const crosses = () => Array.from(sim.villagers.path.subarray(0, sim.villagers.pathLength[0]!)).includes(gate);
+    for (let tick = 0; tick < 600 && !(sim.villagers.task[0] === TASK_KINDS.indexOf(SUPPLYING) + 1 && crosses() && sim.villagers.y[0]! > 14); tick++) step(sim);
+    expect([sim.villagers.task[0], crosses()]).toEqual([TASK_KINDS.indexOf(SUPPLYING) + 1, true]);
+    turn(sim, 20, 10, SiteSwitch.Closed, true);
+    let onGate = false;
+    for (let tick = 0; tick < 1500 && sim.map.stackSize[at(sim.map, 20, 30)] === 0; tick++) {
+      step(sim);
+      onGate ||= tileAt(sim.map, sim.villagers.x[0]!, sim.villagers.y[0]!) === gate;
+    }
+    expect([sim.map.kinds[gate], onGate, sim.map.stackGood[at(sim.map, 20, 30)], sim.map.stackSize[at(sim.map, 20, 30)], sim.orders.sites.state[site]]).toEqual([TileKind.Built, false, Good.Log, 1, SiteState.Site]);
   });
 });
 

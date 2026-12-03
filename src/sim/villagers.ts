@@ -611,7 +611,9 @@ function atWork(villagers: Villagers, id: number): boolean {
 /**
  * Walks the villager one tick along its route, through as many tile centers as
  * the step reaches. A kept route that ends short of the work tile is planned
- * again from where it ends. Returns false when no walk reaches the work tile.
+ * again from where it ends, and one whose next step the land no longer allows,
+ * as through a gate that shut since it was planned, from where the villager
+ * stands. Returns false when no walk reaches the work tile.
  */
 function walkRoute(sim: Sim, id: number): boolean {
   const { map, villagers } = sim;
@@ -623,7 +625,7 @@ function walkRoute(sim: Sim, id: number): boolean {
   let left = VILLAGER_STEP;
   while (left > 0 && !atWork(villagers, id)) {
     const cursor = pathCursor[id]!;
-    if (cursor === pathLength[id]) {
+    if (cursor === pathLength[id] || (cursor > 0 && !stepAllowed(map, path[row + cursor - 1]!, path[row + cursor]!))) {
       if (!planPath(sim, id, villagers.workTile[id]!)) return false;
       continue;
     }
@@ -749,21 +751,23 @@ function routeStands(map: TileMap, villagers: Villagers, id: number): boolean {
  * Settles every unit after tiles stopped settlers, in the tick they did,
  * before the next unit moves. Tasks on land that lost its walk to the camp
  * close. A villager whose task fell, or whose work tile lost its walk, gives
- * the task up, and one whose route crossed what closed plans it again or gives
- * the task up. A levied man whose route crossed it drops the route.
+ * the task up. A levied man whose route crossed what closed drops the route.
  *
  * Where a finished building closed them (`moves`), a villager on its tiles, or
  * on the land `closeTiles` marked as cut off with them, as land that reached
  * the camp only across its site, moves to the nearest tile with a walk, and
- * plans its route again. A monster moves to the nearest tile off the palisade
+ * plans its route again, as does one whose route crossed the building or gives
+ * the task up. A monster moves to the nearest tile off the palisade
  * with a walk in the monsters' field. A villager or a monster on a palisade
  * segment steps off it to the camp's side, by `stepOffSegment`. An animal on
  * the house moves to the nearest grass or forest. A villager on land that had
  * no walk before, as one a closed gate shut out, or that a palisade segment cut
  * off, stays there.
  *
- * Where gates shut, nobody moves, and every villager with no task whose route
- * crossed a gate drops the route.
+ * Where gates shut, nobody moves, and nobody plans a route again at once: a
+ * route across a shut gate is planned again where its walker meets the gate,
+ * by `walkRoute`. A gate many routes cross would otherwise plan them all in
+ * the tick it shuts, as 1,066 of them, 155 ms, on the benchmark's 512 map.
  */
 function leaveClosedLand(sim: Sim, moves: boolean): void {
   const { map, flow, villagers, monsters, animals, lostLand } = sim;
@@ -778,12 +782,12 @@ function leaveClosedLand(sim: Sim, moves: boolean): void {
       villagers.targetY[id] = villagers.y[id]!;
     }
     if (villagers.task[id] === NO_TASK) {
-      if ((villagers.leave[id] !== Leave.None || !moves) && (moved || !routeStands(map, villagers, id))) villagers.pathLength[id] = 0;
+      if (villagers.leave[id] !== Leave.None && (moved || !routeStands(map, villagers, id))) villagers.pathLength[id] = 0;
       continue;
     }
     const workTile = villagers.workTile[id]!;
     if (!stands(sim, id) || flow.next[workTile] === -1) stopTask(sim, id);
-    else if ((moved || !routeStands(map, villagers, id)) && !planPath(sim, id, workTile)) stopTask(sim, id);
+    else if (moves && (moved || !routeStands(map, villagers, id)) && !planPath(sim, id, workTile)) stopTask(sim, id);
   }
   if (!moves) return;
   for (let row = 0; row < monsters.used; row++) {
