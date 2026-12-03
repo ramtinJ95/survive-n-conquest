@@ -16,14 +16,15 @@ export const SQUAD_GROUND = 4;
 export const LINE_REACH = 6;
 /** An opening of the palisade is up to this many walkable tiles between two palisade tiles in a row, a column or a diagonal. */
 export const GAP_WIDTH = 3;
-/** The side of the square box, centered on the chosen tile, that holds a posted squad's ground. */
-export const GROUND_BOX = 32;
 /**
- * A man left over takes a tile at most this many tiles from the chosen tile,
- * on both axes, so that his ground, `SQUAD_GROUND` tiles round it, lies in the
- * box, which reaches `GROUND_BOX / 2` tiles before the chosen tile and one less after it.
+ * The side of the square box, centered on a place's tile of the line, that
+ * holds the ground round it. A tile within `SQUAD_GROUND` of walk of a tile of
+ * the line lies within `SQUAD_GROUND` of it on both axes, so the boxes of a
+ * line hold all of its ground, wherever its tiles lie.
  */
-const LEFT_OVER_REACH = GROUND_BOX / 2 - SQUAD_GROUND - 1;
+const PLACE_BOX = 2 * SQUAD_GROUND + 1;
+/** The entries of the boxes of a squad's places: `PLACE_BOX` by `PLACE_BOX` for each place, in place order, row by row. */
+const SQUAD_BOXES = SQUAD_MEN * PLACE_BOX * PLACE_BOX;
 
 /** What a row of the squad table holds. Stage 8.5 adds the guard. */
 export const SquadKind = { Free: 0, Levy: 1 } as const;
@@ -80,7 +81,7 @@ export interface Squads {
   readonly chosen: Int32Array;
   /** For each map tile, the squad whose line holds it, or -1. */
   readonly holder: Int32Array;
-  /** `GROUND_BOX` by `GROUND_BOX` entries for each row, row by row: 1 on each tile of the squad's ground in its box. */
+  /** `SQUAD_BOXES` entries for each row: 1 on each tile of the squad's ground, in the box `slotOf` gives it. */
   readonly ground: Uint8Array;
   /** The settlers' field's `changes` when each squad's ground was laid, or -1 when it must be laid again. */
   readonly groundChanges: Int32Array;
@@ -89,7 +90,7 @@ export interface Squads {
   readonly line: LineScratch;
   /** Scratch for a joiner's tile. */
   readonly laid: Int32Array;
-  /** Scratch for the ground's walk over a box: the shortest walk to each tile, the tiles to look from, and 1 on those queued. */
+  /** Scratch for the ground's walk over the boxes of a squad's places: the shortest walk to each tile, the tiles to look from, and 1 on those queued. */
   readonly walk: Float64Array;
   readonly queue: Int32Array;
   readonly queued: Uint8Array;
@@ -105,7 +106,6 @@ export interface Squads {
 }
 
 export function createSquads(tiles: number): Squads {
-  const box = GROUND_BOX * GROUND_BOX;
   return {
     kind: new Uint8Array(MAX_SQUADS),
     number: new Uint16Array(MAX_SQUADS),
@@ -114,14 +114,14 @@ export function createSquads(tiles: number): Squads {
     post: new Uint8Array(MAX_SQUADS),
     chosen: new Int32Array(MAX_SQUADS).fill(-1),
     holder: new Int32Array(tiles).fill(-1),
-    ground: new Uint8Array(MAX_SQUADS * box),
+    ground: new Uint8Array(MAX_SQUADS * SQUAD_BOXES),
     groundChanges: new Int32Array(MAX_SQUADS).fill(-1),
     levyCount: 0,
     line: createLineScratch(),
     laid: new Int32Array(SQUAD_MEN),
-    walk: new Float64Array(box),
-    queue: new Int32Array(box),
-    queued: new Uint8Array(box),
+    walk: new Float64Array(SQUAD_BOXES),
+    queue: new Int32Array(SQUAD_BOXES),
+    queued: new Uint8Array(SQUAD_BOXES),
     foes: new Int32Array(MAX_MONSTERS),
     foeCount: 0,
     foesOf: -1,
@@ -381,17 +381,27 @@ function layAcross(at: LineSite, x: number, y: number, count: number, holder: In
   return laid;
 }
 
-/** Lays, for each man left over, the free walkable tile nearest tile (x, y) in a straight line, equally near ones to the lowest tile, within `LEFT_OVER_REACH`. */
+/**
+ * Lays, for each man left over, the free walkable tile nearest tile (x, y) in
+ * a straight line, equally near ones to the lowest tile, anywhere on the map.
+ * It looks over the rings of tiles round (x, y), one tile farther out on both
+ * axes each, until the nearest a ring can hold lies farther than the best.
+ */
 function layLeftOvers(at: LineSite, x: number, y: number, laid: number, count: number, holder: Int32Array, out: Int32Array): number {
   const { size } = at.map;
+  const last = Math.max(x, y, size - 1 - x, size - 1 - y);
   while (laid < count) {
     let best = -1;
     let bestDistance = Infinity;
-    for (let ty = Math.max(y - LEFT_OVER_REACH, 0); ty <= Math.min(y + LEFT_OVER_REACH, size - 1); ty++) {
-      for (let tx = Math.max(x - LEFT_OVER_REACH, 0); tx <= Math.min(x + LEFT_OVER_REACH, size - 1); tx++) {
-        const distance = (tx - x) ** 2 + (ty - y) ** 2;
-        if (distance < bestDistance && free(at, x, y, LEFT_OVER_REACH, ty * size + tx, holder, out, laid)) {
-          best = ty * size + tx;
+    for (let ring = 0; ring <= last && ring * ring <= bestDistance; ring++) {
+      for (let ty = Math.max(y - ring, 0); ty <= Math.min(y + ring, size - 1); ty++) {
+        const across = Math.abs(ty - y) === ring ? 1 : 2 * ring;
+        for (let tx = x - ring; tx <= x + ring; tx += across) {
+          if (tx < 0 || tx >= size) continue;
+          const tile = ty * size + tx;
+          const distance = (tx - x) ** 2 + (ty - y) ** 2;
+          if (distance > bestDistance || (distance === bestDistance && tile > best) || !free(at, x, y, size, tile, holder, out, laid)) continue;
+          best = tile;
           bestDistance = distance;
         }
       }
@@ -571,23 +581,52 @@ export function postTileOf(sim: Sim, id: number): number {
   return sim.segments[tile] === 1 && !wantsOpen(orders, orders.siteOf[tile]!) ? -1 : tile;
 }
 
-const HALF_BOX = GROUND_BOX / 2;
+/**
+ * The entry of tile (x, y) in the boxes of a squad's places: in the box of the
+ * first place with a tile whose box holds it, or -1 when none does.
+ */
+function slotOf(squads: Squads, size: number, row: number, x: number, y: number): number {
+  for (let place = 0; place < SQUAD_MEN; place++) {
+    const tile = squads.tiles[row * SQUAD_MEN + place]!;
+    if (tile < 0) continue;
+    const bx = x - (tile % size) + SQUAD_GROUND;
+    const by = y - Math.floor(tile / size) + SQUAD_GROUND;
+    if (bx >= 0 && by >= 0 && bx < PLACE_BOX && by < PLACE_BOX) return (place * PLACE_BOX + by) * PLACE_BOX + bx;
+  }
+  return -1;
+}
 
-/** The index in a squad's box of map tile (x, y), or -1 outside the box. The box reaches `HALF_BOX` tiles before the chosen tile and one less after it. */
-function boxIndex(squads: Squads, size: number, row: number, x: number, y: number): number {
-  const chosen = squads.chosen[row]!;
-  const bx = x - (chosen % size) + HALF_BOX;
-  const by = y - Math.floor(chosen / size) + HALF_BOX;
-  return bx < 0 || by < 0 || bx >= GROUND_BOX || by >= GROUND_BOX ? -1 : by * GROUND_BOX + bx;
+/** The map tile of entry `slot` in the boxes of a squad's places. It may lie off the map. */
+function slotX(squads: Squads, size: number, row: number, slot: number): number {
+  const tile = squads.tiles[row * SQUAD_MEN + Math.floor(slot / (PLACE_BOX * PLACE_BOX))]!;
+  return (tile % size) + (slot % PLACE_BOX) - SQUAD_GROUND;
+}
+
+function slotY(squads: Squads, size: number, row: number, slot: number): number {
+  const tile = squads.tiles[row * SQUAD_MEN + Math.floor(slot / (PLACE_BOX * PLACE_BOX))]!;
+  return Math.floor(tile / size) + (Math.floor(slot / PLACE_BOX) % PLACE_BOX) - SQUAD_GROUND;
+}
+
+/** Whether cell (gx, gy) of a shambler grid holds a tile of the box of any of a squad's places. */
+function cellInBoxes(squads: Squads, size: number, row: number, gx: number, gy: number): boolean {
+  for (let place = 0; place < SQUAD_MEN; place++) {
+    const tile = squads.tiles[row * SQUAD_MEN + place]!;
+    if (tile < 0) continue;
+    const tx = tile % size;
+    const ty = (tile - tx) / size;
+    if (gx * CELL <= tx + SQUAD_GROUND && (gx + 1) * CELL > tx - SQUAD_GROUND && gy * CELL <= ty + SQUAD_GROUND && (gy + 1) * CELL > ty - SQUAD_GROUND) return true;
+  }
+  return false;
 }
 
 /**
  * Lays a posted squad's ground anew when the settlers' ways changed since it
- * was last laid, or its line did: every tile of its box within `SQUAD_GROUND`
- * of walk, by the settlers' ways, from a tile of its line, held by a man or
- * not. The walk never steps onto a gate: a tile of the line on an open gate is
- * ground, and the walk goes on from it no farther, so the squad does not cross
- * a gate to fight. A fallen segment's tile is walkable and joins the ground.
+ * was last laid, or its line did: every tile within `SQUAD_GROUND` of walk, by
+ * the settlers' ways, from a tile of its line, held by a man or not, marked in
+ * the box `slotOf` gives it. The walk never steps onto a gate: a tile of the
+ * line on an open gate is ground, and the walk goes on from it no farther, so
+ * the squad does not cross a gate to fight. A fallen segment's tile is
+ * walkable and joins the ground.
  */
 function layGround(sim: Sim, row: number): void {
   const { map, squads, segments } = sim;
@@ -596,10 +635,6 @@ function layGround(sim: Sim, row: number): void {
   if (squads.foesOf === row) squads.foesOf = -1;
   const { size } = map;
   const { walk, queue, queued } = squads;
-  const box = GROUND_BOX * GROUND_BOX;
-  const chosen = squads.chosen[row]!;
-  const x0 = (chosen % size) - HALF_BOX;
-  const y0 = Math.floor(chosen / size) - HALF_BOX;
   walk.fill(Infinity);
   queued.fill(0);
   let head = 0;
@@ -607,47 +642,47 @@ function layGround(sim: Sim, row: number): void {
   for (let index = row * SQUAD_MEN; index < (row + 1) * SQUAD_MEN; index++) {
     const tile = squads.tiles[index]!;
     if (tile < 0) continue;
-    const local = boxIndex(squads, size, row, tile % size, Math.floor(tile / size));
-    if (local < 0 || queued[local] === 1) continue;
-    walk[local] = 0;
-    queued[local] = 1;
-    queue[(head + queuedCount++) % box] = local;
+    const slot = slotOf(squads, size, row, tile % size, Math.floor(tile / size));
+    if (queued[slot] === 1) continue;
+    walk[slot] = 0;
+    queued[slot] = 1;
+    queue[(head + queuedCount++) % SQUAD_BOXES] = slot;
   }
   while (queuedCount > 0) {
-    const local = queue[head]!;
-    head = (head + 1) % box;
+    const slot = queue[head]!;
+    head = (head + 1) % SQUAD_BOXES;
     queuedCount--;
-    queued[local] = 0;
-    const lx = local % GROUND_BOX;
-    const ly = (local - lx) / GROUND_BOX;
-    if (segments[(y0 + ly) * size + x0 + lx] === 1 || !walkable(map, (y0 + ly) * size + x0 + lx)) continue;
+    queued[slot] = 0;
+    const x = slotX(squads, size, row, slot);
+    const y = slotY(squads, size, row, slot);
+    if (segments[y * size + x] === 1 || !walkable(map, y * size + x)) continue;
     for (let direction = 0; direction < DIRECTIONS; direction++) {
-      const to = stepTo(map, x0 + lx, y0 + ly, direction);
+      const to = stepTo(map, x, y, direction);
       if (to < 0 || segments[to] === 1) continue;
-      const near = boxIndex(squads, size, row, to % size, (to - (to % size)) / size);
-      const through = walk[local]! + stepLength(direction);
+      const near = slotOf(squads, size, row, to % size, (to - (to % size)) / size);
+      const through = walk[slot]! + stepLength(direction);
       if (near < 0 || through > SQUAD_GROUND || through >= walk[near]!) continue;
       walk[near] = through;
       if (queued[near] === 1) continue;
       queued[near] = 1;
-      queue[(head + queuedCount++) % box] = near;
+      queue[(head + queuedCount++) % SQUAD_BOXES] = near;
     }
   }
-  const base = row * box;
-  for (let local = 0; local < box; local++) squads.ground[base + local] = walk[local]! <= SQUAD_GROUND ? 1 : 0;
+  const base = row * SQUAD_BOXES;
+  for (let slot = 0; slot < SQUAD_BOXES; slot++) squads.ground[base + slot] = walk[slot]! <= SQUAD_GROUND ? 1 : 0;
 }
 
 /** Whether a point lies on a posted squad's ground, as last laid. */
 function onGround(sim: Sim, row: number, x: number, y: number): boolean {
-  const local = boxIndex(sim.squads, sim.map.size, row, Math.floor(x), Math.floor(y));
-  return local >= 0 && sim.squads.ground[row * GROUND_BOX * GROUND_BOX + local] === 1;
+  const slot = slotOf(sim.squads, sim.map.size, row, Math.floor(x), Math.floor(y));
+  return slot >= 0 && sim.squads.ground[row * SQUAD_BOXES + slot] === 1;
 }
 
 /**
  * Lists in `squads.foes` the hunting shamblers on a posted squad's ground,
  * unless the list holds them already for this build of the shambler grid and
- * this laying of the ground. It looks only in the cells within `SQUAD_GROUND`
- * of the line's tiles, where all of the ground lies. The men of a squad come
+ * this laying of the ground. It looks only in the cells that hold a tile of
+ * the boxes of the squad's places, where all of the ground lies. The men of a squad come
  * one after another in the villagers' move, so the squad looks over its
  * ground about once a tick and not once for each man.
  */
@@ -675,6 +710,7 @@ function listGroundFoes(sim: Sim, row: number): void {
   const { head, next, cells } = grid;
   for (let gy = firstCell(y0, SQUAD_GROUND); gy <= lastCell(grid, y1, SQUAD_GROUND); gy++) {
     for (let gx = firstCell(x0, SQUAD_GROUND); gx <= lastCell(grid, x1, SQUAD_GROUND); gx++) {
+      if (!cellInBoxes(squads, size, row, gx, gy)) continue;
       for (let shambler = head[gy * cells + gx]!; shambler >= 0; shambler = next[shambler]!) {
         if (onTheHunt(monsters.state[shambler]!) && onGround(sim, row, monsters.x[shambler]!, monsters.y[shambler]!)) squads.foes[squads.foeCount++] = shambler;
       }
@@ -687,7 +723,7 @@ function listGroundFoes(sim: Sim, row: number): void {
  * hunts and his blow reaches it, or it stands on his squad's ground within his
  * blow's reach; or else the hunting shambler nearest him, equally near ones to
  * the lowest row, that stands on the ground or that his blow reaches, among
- * those in his squad's box; or -1. He never keeps one that left the ground
+ * those in the cells that hold a tile of the boxes of his squad's places; or -1. He never keeps one that left the ground
  * beyond his blow, so he goes back to his tile. Those on the ground come from
  * the squad's list, and those his blow reaches from the cells within
  * `blowRange` of him.
@@ -717,16 +753,10 @@ export function squadFoe(sim: Sim, id: number): number {
     bestDistance = distance;
   }
   const range = blowRange(blow);
-  const chosen = squads.chosen[row]!;
-  const x0 = (chosen % size) - HALF_BOX;
-  const y0 = Math.floor(chosen / size) - HALF_BOX;
   const { head, next, cells } = grid;
-  const gx0 = Math.max(firstCell(vx, range), Math.floor(x0 / CELL));
-  const gy0 = Math.max(firstCell(vy, range), Math.floor(y0 / CELL));
-  const gx1 = Math.min(lastCell(grid, vx, range), Math.floor((x0 + GROUND_BOX - 1) / CELL));
-  const gy1 = Math.min(lastCell(grid, vy, range), Math.floor((y0 + GROUND_BOX - 1) / CELL));
-  for (let gy = gy0; gy <= gy1; gy++) {
-    for (let gx = gx0; gx <= gx1; gx++) {
+  for (let gy = firstCell(vy, range); gy <= lastCell(grid, vy, range); gy++) {
+    for (let gx = firstCell(vx, range); gx <= lastCell(grid, vx, range); gx++) {
+      if (!cellInBoxes(squads, size, row, gx, gy)) continue;
       for (let shambler = head[gy * cells + gx]!; shambler >= 0; shambler = next[shambler]!) {
         if (!onTheHunt(monsters.state[shambler]!)) continue;
         const x = monsters.x[shambler]!;

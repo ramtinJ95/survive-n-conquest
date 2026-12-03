@@ -322,13 +322,29 @@ describe('a posted squad', () => {
     expect([onCenterOf(sim, 0, cx, cy - 8), onCenterOf(sim, 2, cx + 1, cy - 8), onCenterOf(sim, 4, cx - 1, cy - 8)]).toEqual([true, true, true]);
   });
 
-  it('is ok with no tile where no walkable tile lies near, and its men serve at the camp', () => {
-    const rows = grass().map((row, y) => (y < 26 ? `${'~'.repeat(26)}${row.slice(26)}` : row));
-    const sim = settlement(couples(1), rows);
+  it('is ok with no tile where another squad holds every walkable tile, and its men serve at the camp', () => {
+    const sim = settlement(couples(1));
     bell(sim);
+    sim.squads.holder.fill(7);
     expect(post(sim, 0, 5, 5)).toEqual({ ok: true, order: 'post', post: PostKind.Ground, tiles: 0 });
     runUntil(sim, () => sim.villagers.state[0] === VillagerState.Standing, TICKS_PER_DAY / 4);
     expect(Math.hypot(sim.villagers.x[0]! - (sim.camp % SIZE) - 0.5, sim.villagers.y[0]! - Math.floor(sim.camp / SIZE) - 0.5)).toBeLessThanOrEqual(CAMP_RADIUS);
+  });
+
+  it('gives a man left over the free tile nearest the chosen tile however far it lies, and he fights on the ground round it', () => {
+    const rows = grass().map((row, y) => (y < 26 ? `${'~'.repeat(26)}${row.slice(26)}` : row));
+    const sim = settlement(couples(1), rows);
+    bell(sim);
+    expect(post(sim, 0, 13, 13)).toEqual({ ok: true, order: 'post', post: PostKind.Ground, tiles: 1 });
+    expect(tilesOf(sim, 0)[0]).toEqual([26, 13]);
+    runUntil(sim, () => sim.villagers.state[0] === VillagerState.Standing && onCenterOf(sim, 0, 26, 13), TICKS_PER_DAY / 4);
+    strayOn(sim, 27, 13);
+    expect(foeOf(sim, 0)).toBe(0);
+    runUntil(sim, () => sim.monsters.health[0]! < SHAMBLER_HEALTH, 100, () => {
+      sim.monsters.state[0] = MonsterState.Walking;
+      sim.monsters.x[0] = 27.5;
+      sim.monsters.y[0] = 13.5;
+    });
   });
 
   it('taken off its post lets go of its tiles and stands at the camp as the levy does', () => {
