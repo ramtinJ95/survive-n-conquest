@@ -103,16 +103,78 @@ export function findPath(map: TileMap, landmark: FlowField, search: PathSearch, 
   return false;
 }
 
+/** Whether a posted man may stand on `tile`: no palisade gate, or `own`, his tile of the line, or `end`, the tile the search ends on. */
+const offGate = (segments: Uint8Array, tile: number, own: number, end: number) => segments[tile] !== 1 || tile === own || tile === end;
+
+/**
+ * `findPath` for a posted man, who never steps onto a palisade gate nor cuts a
+ * corner past one, but for `own`, his tile of the line, and `to`, the tile he
+ * stands on. It is its own function so that `findPath`'s loop stays as small
+ * as it is, where `stepTo` inlines. The landmark still guides it, because a
+ * walk that keeps off the gates is never shorter than one that does not.
+ */
+export function findPathOffGates(map: TileMap, landmark: FlowField, search: PathSearch, segments: Uint8Array, from: number, to: number, own: number): boolean {
+  const { size } = map;
+  const { walked, parent, reached, settled, heap } = search;
+  const fromJoined = landmark.walk[from] !== Infinity;
+  const toJoined = landmark.walk[to] !== Infinity;
+  if (fromJoined !== toJoined && walkable(map, fromJoined ? to : from)) return false;
+  const landmarkWalk = toJoined ? landmark.walk : search.noLandmark;
+  const current = ++search.searches;
+  const toX = to % size;
+  const toY = (to - toX) / size;
+  const toWalk = landmarkWalk[to]!;
+  walked[from] = 0;
+  parent[from] = -1;
+  reached[from] = current;
+  pushTile(heap, from, octile((from % size) - toX, Math.floor(from / size) - toY));
+  while (heap.size > 0) {
+    const tile = popTile(heap);
+    if (tile === to) {
+      clearHeap(heap);
+      return true;
+    }
+    settled[tile] = current;
+    const x = tile % size;
+    const y = (tile - x) / size;
+    const here = walked[tile]!;
+    for (let direction = 0; direction < DIRECTIONS; direction++) {
+      const neighbor = stepTo(map, x, y, direction);
+      if (neighbor < 0 || settled[neighbor] === current || !offGate(segments, neighbor, own, to)) continue;
+      const nx = neighbor % size;
+      if (direction >= 4 && !(offGate(segments, y * size + nx, own, to) && offGate(segments, neighbor - nx + x, own, to))) continue;
+      const through = here + stepLength(direction);
+      if (reached[neighbor] === current && through >= walked[neighbor]!) continue;
+      reached[neighbor] = current;
+      walked[neighbor] = through;
+      parent[neighbor] = tile;
+      const guess = Math.max(octile(nx - toX, (neighbor - nx) / size - toY), Math.abs(landmarkWalk[neighbor]! - toWalk));
+      pushTile(heap, neighbor, through + guess - TIE_BREAK * through);
+    }
+  }
+  return false;
+}
+
 /**
  * Plans the villager's route from where it stands to the center of tile `to`
  * and keeps up to `MAX_PATH` tiles of it. The first is the villager's own tile.
  * Returns false when no walk reaches `to`.
  */
 export function planPath(sim: Sim, id: number, to: number): boolean {
-  const { map, villagers, pathSearch } = sim;
-  const here = tileAt(map, villagers.x[id]!, villagers.y[id]!);
+  const here = tileAt(sim.map, sim.villagers.x[id]!, sim.villagers.y[id]!);
   // Searching from the far end leaves parents that read forward from the villager's tile.
-  if (!findPath(map, sim.flow, pathSearch, to, here)) return false;
+  return findPath(sim.map, sim.flow, sim.pathSearch, to, here) && keepRoute(sim, id, here);
+}
+
+/** `planPath` for a posted man, whose tile of the line is `own`, on a route that keeps off every other gate, by `findPathOffGates`. */
+export function planPathOffGates(sim: Sim, id: number, to: number, own: number): boolean {
+  const here = tileAt(sim.map, sim.villagers.x[id]!, sim.villagers.y[id]!);
+  return findPathOffGates(sim.map, sim.flow, sim.pathSearch, sim.segments, to, here, own) && keepRoute(sim, id, here);
+}
+
+/** Keeps up to `MAX_PATH` tiles of the route the last search found, from `here`, the villager's tile, on. */
+function keepRoute(sim: Sim, id: number, here: number): boolean {
+  const { villagers, pathSearch } = sim;
   const { path } = villagers;
   const row = id * MAX_PATH;
   let length = 0;

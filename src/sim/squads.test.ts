@@ -554,6 +554,37 @@ describe('a posted man closing in', () => {
     });
     expect(fought).toBe(true);
   });
+  it('walks round the wall’s end, off the gate, to strike a shambler on his ground that a walk over the gate reaches sooner', () => {
+    const sim = settlement(couples(1));
+    standing(sim, 15, 14, 19, 14);
+    gate(sim, 19, 14);
+    const gateTile = at(sim.map, 19, 14);
+    const closed = (on: boolean) => applyCommand(sim, { kind: 'setSwitch', slot: sim.orders.siteOf[gateTile]!, switch: SiteSwitch.Closed, on });
+    closed(true);
+    expect(closeGates(sim)).toBe(true);
+    bell(sim);
+    expect(post(sim, 0, 19, 15)).toMatchObject({ post: PostKind.Gate, tiles: 1 });
+    expect(tilesOf(sim, 0)[0]).toEqual([19, 15]);
+    closed(false);
+    expect(sim.map.kinds[gateTile]).toBe(TileKind.Gate);
+    runUntil(sim, () => sim.villagers.state[0] === VillagerState.Standing && onCenterOf(sim, 0, 19, 15), TICKS_PER_DAY / 4);
+    strayOn(sim, 20, 13);
+    const pin = () => {
+      sim.monsters.state[0] = MonsterState.Walking;
+      sim.monsters.x[0] = 20.5;
+      sim.monsters.y[0] = 13.5;
+      sim.monsters.health[0] = SHAMBLER_HEALTH;
+    };
+    pin();
+    expect(foeOf(sim, 0)).toBe(0);
+    let struck = false;
+    runUntil(sim, () => struck, 400, () => {
+      struck = sim.monsters.health[0]! < SHAMBLER_HEALTH;
+      expect(at(sim.map, Math.floor(sim.villagers.x[0]!), Math.floor(sim.villagers.y[0]!))).not.toBe(gateTile);
+      expect(blowReaches(sim, sim.villagers.x[0]!, sim.villagers.y[0]!, 20.5, 13.5, BLOWS.fists) || !struck).toBe(true);
+      pin();
+    });
+  });
 });
 
 describe('the reach across the palisade', () => {
