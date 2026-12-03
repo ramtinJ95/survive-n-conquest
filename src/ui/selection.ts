@@ -4,6 +4,7 @@ import type { MarkPlace, createSelectionMark } from '../render/selectionMark';
 import { GROWN_AGE, WORK_AGE } from '../sim/aging';
 import { AnimalState } from '../sim/animals';
 import { BUILDING } from '../sim/building';
+import { REPAIRING } from '../sim/repairing';
 import { BUILDINGS, Building, type BuildingName, Job, SEGMENT_HEALTH, jobAt, kindOf, siteMidX, siteMidY, siteX0, siteY0, withinReach } from '../sim/buildings';
 import { SEASONS, TICKS_PER_DAY, dateAt, seasonIndexAt, tickOfDay, tickOfSeason } from '../sim/calendar';
 import { isNight } from '../sim/daylight';
@@ -165,6 +166,7 @@ const GATHER = task(GATHERING);
 const CARRY = task(CARRYING);
 const SUPPLY = task(SUPPLYING);
 const BUILD = task(BUILDING);
+const REPAIR = task(REPAIRING);
 const STOCK = task(STOCKING);
 const EAT = task(EATING);
 const FORAGE = task(FORAGING);
@@ -301,6 +303,9 @@ export const DOING_WORDS = {
     toSupply: ({ good, site }: Pick<DoingParts, 'good' | 'site'>) => `Carrying ${good} to a ${site} site`,
     building: ({ site }: Pick<DoingParts, 'site'>) => `Building a ${site}`,
     toSite: ({ site }: Pick<DoingParts, 'site'>) => `Walking to a ${site} site`,
+    toRepairLog: 'Walking to fetch a log to repair the palisade',
+    toRepair: 'Carrying a log to repair the palisade',
+    repairing: 'Repairing the palisade',
   },
   forager: {
     foraging: 'Foraging',
@@ -444,6 +449,13 @@ const TASK_WORDS: Readonly<Record<number, (facts: Facts, id: number, working: bo
   [BUILD]: (facts, id, working) => {
     const site = siteNoun(facts, facts.frame.taskTiles[id]!);
     return working ? DOING_WORDS.labor.building({ site }) : DOING_WORDS.labor.toSite({ site });
+  },
+  [REPAIR]: ({ map, frame }, id, working) => {
+    const { labor } = DOING_WORDS;
+    if (frame.carried[id] === Good.None) return labor.toRepairLog;
+    // In the tick he picks the log up he still works on its tile, the task's tile.
+    const atLog = tileAt(map, frame.villagers[id * 2]!, frame.villagers[id * 2 + 1]!) === frame.taskTiles[id];
+    return working && !atLog ? labor.repairing : labor.toRepair;
   },
   [EAT]: ({ frame, camp }, id, working) => {
     const { anyone } = DOING_WORDS;

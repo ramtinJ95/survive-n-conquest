@@ -18,7 +18,8 @@ import { Good, putDown, refreshStack } from '../sim/goods';
 import { NO_HOME } from '../sim/households';
 import { TileKind } from '../sim/map';
 import { Sex, nameOf } from '../sim/names';
-import { MAX_SITES, SiteState, SiteSwitch, applyOrder, createOrders, setSiteSwitch } from '../sim/orders';
+import { MAX_SITES, SiteState, SiteSwitch, applyOrder, createOrders, setSiteHealth, setSiteSwitch } from '../sim/orders';
+import { refreshRepair } from '../sim/repairing';
 import { NO_STRAYS, type Sim, type StartingSettler, applyCommand, createSim, parseSettlers, populationFor, step } from '../sim/sim';
 import { STOCKING } from '../sim/stocking';
 import { CAMP_STORE, STORES } from '../sim/stores';
@@ -1143,7 +1144,8 @@ describe('the panels of a shambler breaking a palisade segment', () => {
     for (let tick = 0; tick < 1000 && sim.orders.sites.health[segment.slot]! > 2; tick++) step(sim);
     expect([value(sim, shambler, 'Doing'), value(sim, segment, 'Health')]).toEqual(['Breaking the palisade', '2 of 40']);
     for (let tick = 0; tick < 1000 && sim.monsters.state[0] === MonsterState.Breaking; tick++) step(sim);
-    expect(keepSelection(segment, sim.orders)).toBeNull();
+    expect(keepSelection(segment, sim.orders)).toBe(segment);
+    expect(readPanel(segment, factsOf(sim)).kind).toBe('palisadeSite');
     expect(frameOf(sim).frame.segmentsFallen).toBe(1);
     expect(value(sim, shambler, 'Doing')).toBe('Walking to the settlement');
   });
@@ -1816,5 +1818,31 @@ describe("the camp's panel of the settlement's people", () => {
     die(sim, 2, Cause.Hunger);
     expect(sim.over).toBe(true);
     expect(people(sim)).toEqual(reading(0, 0, 0, '0 born, 3 died'));
+  });
+});
+
+describe('the panel of a settler repairing the palisade', () => {
+  it('reads the walk to the log, the walk with it to the segment, and the repair', () => {
+    const sim = createSim(generateOpen(), { villagers: 1, monsters: 0, animals: false, strayNight: NO_STRAYS });
+    applyCommand(sim, { kind: 'palisade', x0: 1, y0: 10, x1: 38, y1: 10 });
+    for (let slot = 0; slot < sim.orders.sites.used; slot++) if (sim.orders.sites.state[slot] === SiteState.Site) finishBuilding(sim, slot);
+    const pile = at(sim.map, 6, 30);
+    sim.map.stackGood[pile] = Good.Log;
+    sim.map.stackSize[pile] = 1;
+    refreshStack(sim, pile);
+    const slot = sim.orders.siteOf[at(sim.map, 20, 10)]!;
+    setSiteHealth(sim.orders, slot, 20);
+    refreshRepair(sim, slot);
+    const doing = new Set<string>();
+    for (let tick = 0; tick < 2000 && sim.orders.sites.health[slot] !== 40; tick++) {
+      step(sim);
+      doing.add(readPanel({ kind: 'villager', id: 0 }, factsOf(sim)).rows.find((row) => row.label === 'Doing')!.value);
+    }
+    expect(sim.orders.sites.health[slot]).toBe(40);
+    expect([...doing].filter((words) => words.includes('repair') || words.includes('Repair'))).toEqual([
+      'Walking to fetch a log to repair the palisade',
+      'Carrying a log to repair the palisade',
+      'Repairing the palisade',
+    ]);
   });
 });
