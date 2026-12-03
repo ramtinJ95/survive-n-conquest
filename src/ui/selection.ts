@@ -381,10 +381,10 @@ export const ROW_WORDS = {
  * it open, closing while its tile still lets settlers through after the player closed it or turned its Gate switch off,
  * and closed. The simulation closes the tile only once nobody stands on it.
  */
-export const GateState = { None: 0, Open: 1, Closing: 2, Closed: 3 } as const;
-export type GateState = (typeof GateState)[keyof typeof GateState];
+const GateState = { None: 0, Open: 1, Closing: 2, Closed: 3 } as const;
+type GateState = (typeof GateState)[keyof typeof GateState];
 
-export function gateState({ map, orders }: Pick<Facts, 'map' | 'orders'>, slot: number): GateState {
+function gateState({ map, orders }: Pick<Facts, 'map' | 'orders'>, slot: number): GateState {
   const passable = map.kinds[siteY0(orders.sites, slot) * map.size + siteX0(orders.sites, slot)] === TileKind.Gate;
   if (!switchedOn(orders, slot, SiteSwitch.Gate)) return passable ? GateState.Closing : GateState.None;
   if (!switchedOn(orders, slot, SiteSwitch.Closed)) return GateState.Open;
