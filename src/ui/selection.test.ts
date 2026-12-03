@@ -1008,12 +1008,70 @@ describe('the panel of a palisade segment', () => {
       kind: 'palisade',
       title: 'Palisade',
       note: 'A segment of the palisade. Removed, its logs are lost.',
-      rows: [{ label: 'Segment', value: 'Built', buttons: [{ text: 'Remove', name: 'Remove the segment', disabled: false }] }],
+      rows: [
+        { label: 'Segment', value: 'Built', buttons: [{ text: 'Remove', name: 'Remove the segment', disabled: false }] },
+        { label: 'Health', value: '40 of 40' },
+      ],
     });
     const command = built.rows[0]!.buttons![0]!.press();
     expect(command).toEqual({ kind: 'removeSegment', slot });
     applyCommand(sim, command);
     expect(keepSelection(selection, sim.orders)).toBeNull();
+  });
+});
+
+describe('the panels of a shambler breaking a palisade segment', () => {
+  /**
+   * Rock, 40 tiles a side, with a corridor down column 19 from the north edge
+   * to a room round the camp at (19, 19), a finished segment across it on
+   * (19, 10), and a way round the segment 24 tiles longer than the way across,
+   * with a stray on (19, 2) at dusk.
+   */
+  function strayAtTheWall() {
+    const rows = Array.from({ length: 40 }, (_, y) =>
+      Array.from({ length: 40 }, (_, x) => {
+        const corridor = x === 19 && y >= 1 && y <= 17;
+        const room = y >= 18 && y <= 22 && x >= 15 && x <= 25;
+        const way = ((y === 9 || y === 11) && x >= 19 && x <= 31) || (y === 10 && x === 31);
+        return corridor || room || way ? '.' : '#';
+      }).join(''),
+    );
+    const sim = createSim(mapFrom(rows, SEED), { villagers: 0, monsters: 0, animals: false, strayNight: NO_STRAYS });
+    expect(applyCommand(sim, { kind: 'palisade', x0: 19, y0: 10, x1: 19, y1: 10 })).toMatchObject({ ok: true, tiles: 1 });
+    const anchor = at(sim.map, 19, 10);
+    const slot = sim.orders.siteOf[anchor]!;
+    finishBuilding(sim, slot);
+    const start = firstTickOf(6);
+    sim.tick = start + TICKS_PER_DAY - dawnTick(seasonAt(start));
+    const { monsters } = sim;
+    const tile = at(sim.map, 19, 2);
+    monsters.state[0] = MonsterState.Walking;
+    monsters.x[0] = 19.5;
+    monsters.y[0] = 2.5;
+    monsters.health[0] = SHAMBLER_HEALTH;
+    monsters.home[0] = tile;
+    monsters.target[0] = -1;
+    monsters.trail[0] = tile;
+    monsters.trailLength[0] = 1;
+    monsters.used = 1;
+    return { sim, segment: { kind: 'building', slot, anchor } as const satisfies Selection };
+  }
+  const value = (sim: Sim, selection: Selection, label: string) => readPanel(selection, factsOf(sim)).rows.find((row) => row.label === label)!.value;
+
+  it("reads the shambler breaking the palisade and the segment's health falling with each blow", () => {
+    const { sim, segment } = strayAtTheWall();
+    const shambler: Selection = { kind: 'shambler', row: 0 };
+    expect([value(sim, shambler, 'Doing'), value(sim, segment, 'Health')]).toEqual(['Walking to the settlement', '40 of 40']);
+    for (let tick = 0; tick < 1000 && sim.monsters.state[0] !== MonsterState.Breaking; tick++) step(sim);
+    expect(value(sim, shambler, 'Doing')).toBe('Breaking the palisade');
+    for (let tick = 0; tick < 1000 && sim.orders.sites.health[segment.slot] === 40; tick++) step(sim);
+    expect(value(sim, segment, 'Health')).toBe('38 of 40');
+    for (let tick = 0; tick < 1000 && sim.orders.sites.health[segment.slot]! > 2; tick++) step(sim);
+    expect([value(sim, shambler, 'Doing'), value(sim, segment, 'Health')]).toEqual(['Breaking the palisade', '2 of 40']);
+    for (let tick = 0; tick < 1000 && sim.monsters.state[0] === MonsterState.Breaking; tick++) step(sim);
+    expect(keepSelection(segment, sim.orders)).toBeNull();
+    expect(frameOf(sim).frame.segmentsFallen).toBe(1);
+    expect(value(sim, shambler, 'Doing')).toBe('Walking to the settlement');
   });
 });
 

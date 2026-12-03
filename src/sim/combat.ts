@@ -1,5 +1,9 @@
+import { takeDownSegment } from './building';
+import { Building } from './buildings';
 import { addToGrid, firstCell, lastCell, nearestInOpen } from './grid';
-import { MonsterState, removeMonster } from './monsters';
+import { sideOf, tileAt, walkable } from './map';
+import { MonsterState, nextTileIn, removeMonster } from './monsters';
+import { SiteState, setSiteHealth } from './orders';
 import type { Sim } from './sim';
 import { Good } from './goods';
 import { Cause, VillagerState } from './villagerState';
@@ -35,17 +39,101 @@ export function villagerBlow(villagers: Villagers, id: number): Blow {
   return villagers.weapon[id] === Good.Spear ? BLOWS.spear : BLOWS.fists;
 }
 
+/**
+ * 1 at each `MonsterState` of a shambler out at night: `Walking`, `Attacking`
+ * and `Breaking`. A table, because the camp's search for a foe asks it of every
+ * shambler near the camp each tick, and a third comparison showed in that
+ * search's time. Its values are written out because this module and the
+ * monsters' import each other, so `MonsterState` is not yet defined when it loads.
+ */
+const HUNTING = Uint8Array.of(0, 1, 0, 0, 1, 1);
+
 /** Whether a monster row holds a shambler out at night, which attacks and is fought. */
 export function onTheHunt(state: number): boolean {
-  return state === MonsterState.Walking || state === MonsterState.Attacking;
+  return HUNTING[state] === 1;
 }
 
 const near = (ax: number, ay: number, bx: number, by: number, reach: number) => (ax - bx) ** 2 + (ay - by) ** 2 <= reach * reach;
 
 /**
- * Picks a hunting shambler's victim. It keeps its target while that villager
- * lives, is not inside, and stands within `SIGHT`. Otherwise it takes the
- * nearest villager in the open within `SIGHT`, and attacks it, or walks on
+ * The regions of the land with every palisade segment counted as blocked, each
+ * filled from a tile only when the side rule needs it. Each fill takes the next
+ * number, and the fills made before the settlers' field last changed no longer count.
+ */
+export interface Regions {
+  /** The number of the fill that last reached each tile. */
+  readonly region: Int32Array;
+  readonly queue: Int32Array;
+  /** The number the next fill takes. */
+  next: number;
+  /** The first number that counts. */
+  first: number;
+  /** The settlers' field's `changes` when `first` was set. */
+  changes: number;
+}
+
+export function createRegions(tiles: number): Regions {
+  return { region: new Int32Array(tiles), queue: new Int32Array(tiles), next: 1, first: 1, changes: -1 };
+}
+
+/**
+ * The number of the region of a walkable tile. When no fill since the settlers'
+ * field last changed reached it, it fills its region by side steps over walkable
+ * tiles, which reach what walks reach, since a walk cuts a corner only past two
+ * walkable tiles.
+ */
+function regionOf(sim: Sim, tile: number): number {
+  const { map, flow, regions } = sim;
+  const { region, queue } = regions;
+  if (regions.changes !== flow.changes) {
+    regions.first = regions.next;
+    regions.changes = flow.changes;
+  }
+  if (region[tile]! >= regions.first) return region[tile]!;
+  const { size } = map;
+  const fill = regions.next++;
+  region[tile] = fill;
+  queue[0] = tile;
+  for (let head = 0, tail = 1; head < tail; head++) {
+    const at = queue[head]!;
+    const x = at % size;
+    const y = (at - x) / size;
+    for (let side = 0; side < 4; side++) {
+      const near = sideOf(size, x, y, side);
+      if (near < 0 || region[near] === fill || !walkable(map, near)) continue;
+      region[near] = fill;
+      queue[tail++] = near;
+    }
+  }
+  return fill;
+}
+
+/**
+ * Whether villager `id` stands on the side of a shambler at a point: in one
+ * region of the land with every palisade segment counted as blocked. The land
+ * the settlers' field reaches is one region, so a tile on it and a tile off it
+ * are two, and only two tiles that only the monsters' field reaches, in land
+ * that segments shut off, need their regions filled. Until gates, no segment
+ * may shut land off, so that case comes only where a test builds it. Where
+ * either tile lies on land that neither field reaches, the two are on one
+ * side, as in a game with no palisade.
+ */
+function onItsSide(sim: Sim, x: number, y: number, id: number): boolean {
+  const { map, flow, monsterFlow, villagers } = sim;
+  const from = tileAt(map, x, y);
+  const to = tileAt(map, villagers.x[id]!, villagers.y[id]!);
+  if (monsterFlow.next[from] === -1 || monsterFlow.next[to] === -1) return true;
+  const fromCamp = flow.next[from] !== -1;
+  const toCamp = flow.next[to] !== -1;
+  if (fromCamp || toCamp) return fromCamp && toCamp;
+  return regionOf(sim, from) === regionOf(sim, to);
+}
+
+/**
+ * Picks a hunting shambler's victim among the villagers on its side, by
+ * `onItsSide`. It keeps its target while that villager lives, is not inside,
+ * stands within `SIGHT`, and is on its side. Otherwise it takes the nearest
+ * villager in the open on its side within `SIGHT`, and attacks it, or walks on
  * toward the camp when it sees none.
  */
 export function aim(sim: Sim, row: number): void {
@@ -55,9 +143,14 @@ export function aim(sim: Sim, row: number): void {
   const kept = monsters.target[row]!;
   if (kept >= 0) {
     const state = villagers.state[kept];
-    if (state !== VillagerState.Dead && state !== VillagerState.Inside && near(villagers.x[kept]!, villagers.y[kept]!, x, y, SIGHT)) return;
+    if (state !== VillagerState.Dead && state !== VillagerState.Inside && near(villagers.x[kept]!, villagers.y[kept]!, x, y, SIGHT) && onItsSide(sim, x, y, kept)) {
+      monsters.state[row] = MonsterState.Attacking;
+      return;
+    }
   }
-  const target = nearestInOpen(sim, x, y, SIGHT);
+  // The nearest villager in the open is nearly always on the shambler's side, so the search that tests every candidate's side runs only when it is not.
+  let target = nearestInOpen(sim, x, y, SIGHT);
+  if (target >= 0 && !onItsSide(sim, x, y, target)) target = nearestInOpen(sim, x, y, SIGHT, onItsSide);
   monsters.target[row] = target;
   monsters.state[row] = target < 0 ? MonsterState.Walking : MonsterState.Attacking;
 }
@@ -122,18 +215,29 @@ const ready = (blowAt: number, tick: number, blow: Blow) => tick - blowAt >= blo
 
 /**
  * The blows of a tick, after every unit moved. Each attacking shambler strikes
- * its target within reach, and at the awake camp or while the levy stands each
- * fighting villager strikes its foe within reach, each at most once in its blow's `every` ticks.
- * Every blow of the tick lands before anyone dies, so two fighters can kill
- * each other. Then each villager at 0 health dies, killed by a shambler, and
- * each shambler at 0 is gone.
+ * its target within reach, each breaking shambler the segment in its way, and
+ * at the awake camp or while the levy stands each fighting villager strikes
+ * its foe within reach, each at most once in its blow's `every` ticks. Every
+ * blow of the tick lands before anyone dies or any segment falls, so two
+ * fighters can kill each other. Then each villager at 0 health dies, killed by
+ * a shambler, each shambler at 0 is gone, and each segment at 0 falls.
  */
 export function strike(sim: Sim): void {
-  const { monsters, villagers, tick } = sim;
+  const { monsters, villagers, orders, tick } = sim;
+  const { sites } = orders;
   let fell = false;
+  let broke = false;
   const shambler = BLOWS.shambler;
   for (let row = 0; row < monsters.used; row++) {
-    if (monsters.state[row] !== MonsterState.Attacking || !ready(monsters.blowAt[row]!, tick, shambler)) continue;
+    const state = monsters.state[row];
+    if ((state !== MonsterState.Attacking && state !== MonsterState.Breaking) || !ready(monsters.blowAt[row]!, tick, shambler)) continue;
+    if (state === MonsterState.Breaking) {
+      const slot = orders.siteOf[nextTileIn(sim, row)]!;
+      monsters.blowAt[row] = tick;
+      setSiteHealth(orders, slot, Math.max(sites.health[slot]! - shambler.damage, 0));
+      broke ||= sites.health[slot] === 0;
+      continue;
+    }
     const target = monsters.target[row]!;
     if (!near(villagers.x[target]!, villagers.y[target]!, monsters.x[row]!, monsters.y[row]!, shambler.reach)) continue;
     monsters.blowAt[row] = tick;
@@ -164,6 +268,13 @@ export function strike(sim: Sim): void {
       if (monsters.health[row] !== 0 || !onTheHunt(monsters.state[row]!)) continue;
       sim.tally.shamblersKilled += 1;
       removeMonster(monsters, row);
+    }
+  }
+  if (broke) {
+    for (let slot = 0; slot < sites.used; slot++) {
+      if (sites.kind[slot] !== Building.Palisade || sites.state[slot] !== SiteState.Built || sites.health[slot] !== 0) continue;
+      sim.tally.segmentsFallen += 1;
+      takeDownSegment(sim, slot);
     }
   }
 }

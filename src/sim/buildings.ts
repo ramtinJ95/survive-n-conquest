@@ -77,9 +77,12 @@ export const BUILDINGS: Readonly<Record<Building, BuildingKind>> = {
     reach: 30,
     recipe: { input: Good.Log, inputs: 1, output: Good.Spear, outputs: 1, workTicks: 15 * TICKS_PER_SECOND },
   },
-  /** One segment of a palisade, a tile of the line the player draws. Finished, it stops settlers and monsters. */
+  /** One segment of a palisade, a tile of the line the player draws. Finished, it stops settlers, and a shambler whose way round is long breaks it. */
   [Building.Palisade]: { name: 'palisade', side: 1, needs: { [Good.Log]: 2 }, workTicks: 100, places: 0, job: Job.None, reach: 0, recipe: null },
 };
+
+/** The health of a palisade segment as it is finished. A shambler's blows take it, and at 0 the segment falls. */
+export const SEGMENT_HEALTH = 40;
 
 /** The longest side of any kind, so `MAX_SIDE * MAX_SIDE` tiles hold any footprint. */
 export const MAX_SIDE = Math.max(...Object.values(BUILDINGS).map((kind) => kind.side));

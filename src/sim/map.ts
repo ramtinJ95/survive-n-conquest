@@ -113,6 +113,41 @@ export function stepAllowed(map: TileMap, tile: number, to: number): boolean {
   return walkable(map, tile - x + toX) && walkable(map, to - toX + x);
 }
 
+/**
+ * Whether a walker may step onto a tile: walkable land, or a tile that
+ * `crossable` marks, which it crosses though it is not walkable, as the
+ * monsters cross a palisade segment. A crossable tile still blocks a corner.
+ */
+export function passable(map: TileMap, tile: number, crossable: Uint8Array): boolean {
+  return walkable(map, tile) || crossable[tile] === 1;
+}
+
+/**
+ * `stepTo` for a walker that may also step onto the tiles `crossable` marks. It
+ * is its own function, not a parameter of `stepTo`, because the route planner's
+ * search calls `stepTo` for every step it weighs, and a wider `stepTo` stopped
+ * inlining there.
+ */
+export function crossTo(map: TileMap, x: number, y: number, direction: number, crossable: Uint8Array): number {
+  const { size } = map;
+  const nx = x + STEP_X[direction]!;
+  const ny = y + STEP_Y[direction]!;
+  if (nx < 0 || ny < 0 || nx >= size || ny >= size) return -1;
+  const neighbor = ny * size + nx;
+  if (!passable(map, neighbor, crossable)) return -1;
+  if (direction >= 4 && !(walkable(map, y * size + nx) && walkable(map, ny * size + x))) return -1;
+  return neighbor;
+}
+
+/** `stepAllowed` for a walker that may also step onto the tiles `crossable` marks. */
+export function crossAllowed(map: TileMap, tile: number, to: number, crossable: Uint8Array): boolean {
+  if (!passable(map, tile, crossable) || !passable(map, to, crossable)) return false;
+  const x = tile % map.size;
+  const toX = to % map.size;
+  if (x === toX || tile - x === to - toX) return true;
+  return walkable(map, tile - x + toX) && walkable(map, to - toX + x);
+}
+
 /** The length of a step in `direction`, in tiles. */
 export function stepLength(direction: number): number {
   return direction < 4 ? 1 : Math.SQRT2;

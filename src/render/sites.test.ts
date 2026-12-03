@@ -1,5 +1,6 @@
+import { MeshBasicMaterial } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BUILDINGS, Building } from '../sim/buildings';
+import { BUILDINGS, Building, SEGMENT_HEALTH } from '../sim/buildings';
 import { generateMap } from '../sim/mapgen';
 import { SiteState, createOrders } from '../sim/orders';
 import { TAILOR_LOOK, lodgeShape, primitiveShapes, tailorShape, woodshedShape } from './shapes';
@@ -207,5 +208,41 @@ describe('sites and houses', () => {
     };
     expect(roofSpread(tailorShape(), TAILOR_LOOK.walls - 0.01)).toBeLessThan(1.1);
     expect(roofSpread(primitiveShapes().house, 1.85)).toBeGreaterThan(1.3);
+  });
+
+  it('marks a damaged palisade segment with an unlit band that grows with its damage, and a whole segment or a site with none', () => {
+    const map = generateMap(7, SIZE);
+    const orders = createOrders(map);
+    const { buildings, damage, show } = createSites(map, primitiveShapes());
+    for (const slot of [0, 1, 2]) {
+      orders.sites.x[slot] = 20 + slot;
+      orders.sites.y[slot] = 30;
+      orders.sites.kind[slot] = Building.Palisade;
+      orders.sites.state[slot] = SiteState.Built;
+      orders.sites.health[slot] = SEGMENT_HEALTH;
+    }
+    orders.sites.state[2] = SiteState.Site;
+    orders.sites.work[2] = 1;
+    orders.sites.health[2] = 0;
+    show(orders);
+    expect(damage.count).toBe(0);
+    expect(damage.material).toBeInstanceOf(MeshBasicMaterial);
+
+    orders.sites.health[1] = SEGMENT_HEALTH - 2;
+    show(orders);
+    expect(damage.count).toBe(1);
+    const band = damage.instanceMatrix.array;
+    const segment = buildings[Building.Palisade]!.instanceMatrix.array.slice(16, 32);
+    expect([band[12], band[14]]).toEqual([segment[12], segment[14]]);
+    expect(band[13]).toBeGreaterThan(segment[13]!);
+    const scratched = band[5]!;
+    orders.sites.health[1] = 2;
+    show(orders);
+    expect(damage.count).toBe(1);
+    expect(band[5]).toBeGreaterThan(4 * scratched);
+
+    orders.sites.health[1] = SEGMENT_HEALTH;
+    show(orders);
+    expect(damage.count).toBe(0);
   });
 });

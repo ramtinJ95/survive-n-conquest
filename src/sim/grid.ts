@@ -42,8 +42,12 @@ export function gridVillagers(sim: Sim): void {
   for (let id = 0; id < villagers.count; id++) if (villagers.state[id] !== VillagerState.Dead) addToGrid(grid, id, villagers.x[id]!, villagers.y[id]!);
 }
 
-/** The villager not inside a house nearest a point within `reach` tiles, or -1. Equally near villagers go to the lowest id. */
-export function nearestInOpen(sim: Sim, x: number, y: number, reach: number): number {
+/**
+ * The villager not inside a house nearest a point within `reach` tiles, or -1,
+ * among those that `takes`, when given, takes for a searcher at that point.
+ * Equally near villagers go to the lowest id.
+ */
+export function nearestInOpen(sim: Sim, x: number, y: number, reach: number, takes: ((sim: Sim, x: number, y: number, id: number) => boolean) | null = null): number {
   const { villagerGrid: grid, villagers } = sim;
   const { head, next, cells } = grid;
   const cx1 = lastCell(grid, x, reach);
@@ -58,6 +62,7 @@ export function nearestInOpen(sim: Sim, x: number, y: number, reach: number): nu
         const dy = villagers.y[id]! - y;
         const distance = dx * dx + dy * dy;
         if (distance < bestDistance || (distance === bestDistance && (best < 0 || id < best))) {
+          if (takes !== null && !takes(sim, x, y, id)) continue;
           best = id;
           bestDistance = distance;
         }

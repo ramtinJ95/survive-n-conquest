@@ -18,6 +18,8 @@ import {
   siteRefusal,
   applyOrderChanges,
   finishSite,
+  removeSegment,
+  setSiteHealth,
   setSiteWork,
   takeOrderChanges,
 } from './orders';
@@ -630,20 +632,40 @@ describe('order changes', () => {
     expect([orders.sites.used, mirror.sites.used]).toEqual([4, 4]);
   });
 
-  it('list each changed site once as a slot, its anchor, its state, its work, its kind, its places, and its switches', () => {
+  it('list each changed site once as a slot, its anchor, its state, its work, its kind, its places, its switches, and its health', () => {
     const map = plainMap(20);
     const orders = createOrders(map);
     applyOrder(map, orders, house(4, 4));
     applyOrder(map, orders, hut(12, 12));
     expect(Array.from(takeOrderChanges(orders).sites)).toEqual([
-      0, 4, 4, SiteState.Site, 0, Building.House, 0, 0,
-      1, 12, 12, SiteState.Site, 0, Building.Hut, 0, 0,
+      0, 4, 4, SiteState.Site, 0, Building.House, 0, 0, 0,
+      1, 12, 12, SiteState.Site, 0, Building.Hut, 0, 0, 0,
     ]);
     setSiteWork(orders, 1, 7);
     setSiteWork(orders, 1, 8);
     const { claims, sites } = takeOrderChanges(orders);
-    expect([claims.length, Array.from(sites)]).toEqual([0, [1, 12, 12, SiteState.Site, 8, Building.Hut, 0, 0]]);
-    expect(SITE_CHANGE_STRIDE).toBe(8);
+    expect([claims.length, Array.from(sites)]).toEqual([0, [1, 12, 12, SiteState.Site, 8, Building.Hut, 0, 0, 0]]);
+    expect(SITE_CHANGE_STRIDE).toBe(9);
+  });
+
+  it("bring another copy to a palisade segment's health as blows take it, and to no health once its slot is freed", () => {
+    const map = plainMap(20);
+    const orders = createOrders(map);
+    const mirror = createOrders(map);
+    const sync = () => applyOrderChanges(mirror, takeOrderChanges(orders));
+    applyOrder(map, orders, { kind: 'palisade', x0: 4, y0: 4, x1: 4, y1: 4 });
+    finishSite(orders, 0);
+    setSiteHealth(orders, 0, 40);
+    sync();
+    expect(mirror.sites.health[0]).toBe(40);
+    setSiteHealth(orders, 0, 38);
+    expect(Array.from(takeOrderChanges(orders).sites)).toEqual([0, 4, 4, SiteState.Built, 0, Building.Palisade, 0, 0, 38]);
+    setSiteHealth(orders, 0, 36);
+    sync();
+    expect(mirror.sites.health[0]).toBe(36);
+    removeSegment(orders, 0);
+    sync();
+    expect([mirror.sites.state[0], mirror.sites.health[0]]).toEqual([SiteState.Free, 0]);
   });
 
   it('list nothing after a refused order', () => {

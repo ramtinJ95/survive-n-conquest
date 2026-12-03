@@ -8,17 +8,19 @@
 // reads it there, before a release that never comes. It prints JSON: each order's outcome, and for a palisade line each of its
 // tiles in line order with the reason it refuses a segment, or null where one fits, as the preview reads them before
 // the release; the tile and the finish minute of each segment; the first night's stray, its tile and minute out,
-// its alarm and side, the tiles of its walk in order, whether it ever stood on a segment, and its turn at dawn; and at
-// the first tick of each stop's minute the segments standing and their sites left, the stray's state and place, and
-// the logs, work, and builders of the segment the stop names with "site": [x, y].
+// its alarm and side, the tiles of its walk in order, whether it ever stood on a segment, the segment it first broke at
+// and the minute it started, the minute that segment fell, and its turn at dawn; and at the first tick of each stop's
+// minute the segments standing and their sites left, each standing segment below full health with its health, the
+// stray's state, health, and place, and the logs, work, builders, and health of the segment the stop names with
+// "site": [x, y].
 import { BUILDING, arrived } from '../../../../src/sim/building';
-import { BUILDINGS, Building } from '../../../../src/sim/buildings';
+import { BUILDINGS, Building, SEGMENT_HEALTH } from '../../../../src/sim/buildings';
 import { MINUTES_PER_DAY, OPENING_MINUTE, TICKS_PER_DAY, dateAt } from '../../../../src/sim/calendar';
 import { Good } from '../../../../src/sim/goods';
 import { snapLine } from '../../../../src/sim/line';
 import { TileKind, tileAt } from '../../../../src/sim/map';
 import { generateMap } from '../../../../src/sim/mapgen';
-import { MonsterState } from '../../../../src/sim/monsters';
+import { MonsterState, nextTileIn } from '../../../../src/sim/monsters';
 import { type OrderCommand, type Refusal, SiteState, lineEffect } from '../../../../src/sim/orders';
 import { SETTLERS, applyCommand, createSim, step } from '../../../../src/sim/sim';
 import { TASK_KINDS } from '../../../../src/sim/tasks';
@@ -69,12 +71,14 @@ const given = orders.map((order) => {
 const segments = () => {
   let standing = 0;
   let unfinished = 0;
+  const damaged: [number, number, number][] = [];
   for (let slot = 0; slot < sites.used; slot++) {
     if (sites.kind[slot] !== Building.Palisade) continue;
     if (sites.state[slot] === SiteState.Built) standing++;
     else if (sites.state[slot] === SiteState.Site) unfinished++;
+    if (sites.state[slot] === SiteState.Built && sites.health[slot]! < SEGMENT_HEALTH) damaged.push([sites.x[slot]!, sites.y[slot]!, sites.health[slot]!]);
   }
-  return { standing, unfinished };
+  return { standing, unfinished, damaged };
 };
 const siteOn = ([x, y]: [number, number]) => {
   const slot = sim.orders.siteOf[y * size + x]!;
@@ -89,6 +93,7 @@ const siteOn = ([x, y]: [number, number]) => {
     work: sites.work[slot],
     workTicks: BUILDINGS[Building.Palisade].workTicks,
     builders,
+    health: sites.health[slot],
   };
 };
 
@@ -110,13 +115,14 @@ while (sim.tick <= last && !sim.over) {
       ...segments(),
       site: stop.site ? siteOn(stop.site) : null,
       preview: stop.preview ? lineOf(stop.preview) : null,
-      stray: living ? { state: Object.entries(MonsterState).find(([, value]) => value === monsters.state[0])![0], x: monsters.x[0], y: monsters.y[0] } : null,
+      stray: living ? { state: Object.entries(MonsterState).find(([, value]) => value === monsters.state[0])![0], health: monsters.health[0], x: monsters.x[0], y: monsters.y[0] } : null,
     });
     if (stop.remove) applyCommand(sim, { kind: 'removeSegment', slot: sim.orders.siteOf[stop.remove[1] * size + stop.remove[0]]! });
     next += 1;
   }
   const alarmBefore = monsters.alarmAt;
   const before = monsters.state[0];
+  const fallenBefore = sim.tally.segmentsFallen;
   step(sim);
   const tick = sim.tick - 1;
   for (let slot = 0; slot < sites.used; slot++) {
@@ -135,6 +141,8 @@ while (sim.tick <= last && !sim.over) {
   if (sim.map.kinds[here] === TileKind.Built) onSegment = true;
   if (monsters.alarmAt !== alarmBefore && !stray.alarm) stray.alarm = { ...at(tick), side: SIDE_WORDS[monsters.alarmSide] };
   if (before === MonsterState.Walking && monsters.state[0] === MonsterState.TurningBack) stray.turned = at(tick);
+  if (monsters.state[0] === MonsterState.Breaking && !stray.breaking) stray.breaking = { ...at(tick), segment: tileOf(nextTileIn(sim, 0)) };
+  if (sim.tally.segmentsFallen > fallenBefore && stray.breaking && !stray.fell) stray.fell = at(tick);
   if (before === MonsterState.Walking && monsters.state[0] === MonsterState.Attacking && !stray.attacked) stray.attacked = at(tick);
 }
 console.log(JSON.stringify({ given, finished, stray: stray && { ...stray, walk, onSegment }, camp: tileOf(sim.flow.goal), living: sim.living, stops: read }));

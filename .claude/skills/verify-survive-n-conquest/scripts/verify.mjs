@@ -11150,6 +11150,272 @@ SCENARIOS.palisade = async (session) => {
   session.check('no page errors', errors.length === 0, errors.join(' | ') || 'none');
 };
 
+/**
+ * The `breaking` scenario plays `palisade`'s page, `?seed=7&food=1000` with no house, and gives at 08:00 on day 1 a
+ * Chop drag and one drag of the Palisade tool: a column of 30 segments 13 tiles west of the camp, from the tile below
+ * the rock north of the camp to the rock south of it. The first stray of day 7 comes out west of it, and the way round
+ * the column, by the land north of that rock, is so long that it breaks the segment in its way and walks in. A second
+ * page gives the same orders and, at midnight, takes down the segment beside the one the stray strikes, so the stray
+ * walks round through that opening and leaves the struck segment standing, damaged, into the day. `scripts/palisade.ts`
+ * plays both pages in `src/sim`.
+ */
+const BREAKING_ORDERS = [{ chop: [90, 104, 102, 124] }, { palisade: [114, 113, 114, 142] }];
+/** Closer than `palisade`'s view, from which the four corners of the two drags still pick their own tiles. */
+const BREAKING_VIEW = { wheel: -650, turn: { x: 0, y: 0 }, pan: { x: 213, y: 93 } };
+/** The wheel that takes `BREAKING_VIEW` closer for the night, about the same look-at point, (110.02, 126.98). */
+const CLOSER_WHEEL = -400;
+/** `BREAKING_VIEW` with `CLOSER_WHEEL` after it, as `aim.ts` reaches it: the wheel first, then the pan that brings the look-at point back. */
+const NIGHT_VIEW = { wheel: -1050, turn: { x: 0, y: 0 }, pan: { x: 388, y: 169 } };
+/** A segment of the column 5 tiles north of the one the stray breaks, which no blow reaches, for the pixel checks. */
+const WHOLE_SEGMENT = [114, 122];
+const BREAKING_STOPS = {
+  built: { day: 4, time: '12:00' },
+  dusk: { day: 7, time: '19:00' },
+  approach: { day: 7, time: '22:30' },
+  breaking: { day: 7, time: '22:45' },
+  struck: { day: 7, time: '23:30', site: [114, 127] },
+  midnight: { day: 8, time: '00:00', site: [114, 127] },
+  standing: { day: 8, time: '01:42', site: [114, 127] },
+  fallen: { day: 8, time: '01:43', site: [114, 127] },
+  opening: { day: 8, time: '01:50' },
+  inside: { day: 8, time: '02:00' },
+};
+/** The second page's stops: at midnight it takes down the segment south of the struck one. */
+const HELD_STOPS = {
+  midnight: { day: 8, time: '00:00', site: [114, 127], remove: [114, 128] },
+  day: { day: 8, time: '08:00', site: [114, 127] },
+};
+/** The damage mark's pure color, `#ff2b1c`, unlit and drawn past the fog, so it reads the same by day and at night. */
+const DAMAGE_RED = ([r, g, b]) => r >= 225 && g <= 90 && b <= 80;
+/** The box around a segment's rail whose damage-red pixels a check counts, and the fewest a damaged segment shows. */
+const DAMAGE_HALF = 16;
+const DAMAGE_LEAST = 10;
+/** The rail's height, where the mark's band is centered, in meters over the tile. */
+const RAIL_RISE = 0.95;
+/**
+ * From `NIGHT_VIEW` a segment's picking box, 3 m tall, hides the lower part of the one north of it and the shambler
+ * that stands west of it or in the opening. A click on a segment aims this many pixels right of its middle, on its
+ * east face, a click on the shambler that breaks one aims up and to the left of its middle, and one on the shambler in
+ * the opening to the left of its middle, each off every segment's box and within reach of the shambler. The game's picker,
+ * played on the stop's units in `src/sim`, takes the segment or the shambler there and 2 px round it.
+ */
+const SEGMENT_FACE = 14;
+const BREAKER_ASIDE = { x: -18, y: -22 };
+const OPENING_ASIDE = { x: -12, y: 0 };
+/** The clip keeps the clock and the column round the struck segment. */
+const BREAKING_CLIP = { crop: { x: 224, y: 0, width: 528, height: 400 }, decimate: true, width: 480, colors: 48, frames: 60 };
+
+function markPixels(png, width, { x, y }) {
+  const pixels = ffmpeg(['-i', png, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+  let count = 0;
+  for (let dy = -DAMAGE_HALF; dy < DAMAGE_HALF; dy++) {
+    for (let dx = -DAMAGE_HALF; dx < DAMAGE_HALF; dx++) {
+      const i = ((y + dy) * width + x + dx) * 3;
+      if (DAMAGE_RED([pixels[i], pixels[i + 1], pixels[i + 2]])) count++;
+    }
+  }
+  return count;
+}
+
+SCENARIOS.breaking = async (session) => {
+  const errors = [];
+  const { text, click } = selectionDriver(session);
+  const { said } = siteDriver(session);
+  const play = (stops) => {
+    const run = spawnSync('bun', [PALISADE_SIM, String(PALISADE_FOOD), JSON.stringify(BREAKING_ORDERS), JSON.stringify(Object.values(stops))], { cwd: ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    if (run.status !== 0) fail(`palisade.ts failed: ${run.stderr}`);
+    const sim = JSON.parse(run.stdout);
+    return { sim, at: Object.fromEntries(Object.keys(stops).map((name, index) => [name, sim.stops[index]])) };
+  };
+  const { sim, at } = play(BREAKING_STOPS);
+  const held = play(HELD_STOPS);
+  const [chop, line] = sim.given;
+  const { stray } = sim;
+  const segment = stray.breaking?.segment ?? [];
+  const tile = (stop) => [Math.floor(stop.stray.x), Math.floor(stop.stray.y)];
+  session.check(
+    `in src/sim every one of the ${line.outcome.tiles} segments stands before the first stray comes out at the dusk of day 7`,
+    line.outcome.tiles === 30 && line.outcome.refused === 0 && sim.finished.length === 30 && at.dusk.standing === 30 && stray.out.minute === 'day 7 19:12',
+    `${sim.finished.length} finished, the last on (${sim.finished.at(-1)?.tile}) at ${sim.finished.at(-1)?.minute}; the stray out on (${stray.tile}) at ${stray.out.minute}`,
+  );
+  session.check(
+    'in src/sim the stray stands at the column and breaks the segment in its way, which falls 380 ticks after its first blow, and walks in through the opening',
+    segment.join() === '114,127' && stray.fell?.tick === stray.breaking.tick + 380 && at.breaking.stray.state === 'Breaking' && tile(at.opening).join() === segment.join() && at.inside.stray.x > segment[0] + 1 && !stray.onSegment,
+    `breaking (${segment}) from ${stray.breaking?.minute}, fell at ${stray.fell?.minute}; at ${at.opening.minute} on (${tile(at.opening)}), at ${at.inside.minute} at (${at.inside.stray.x.toFixed(2)}, ${at.inside.stray.y.toFixed(2)})`,
+  );
+  session.check(
+    'in src/sim, on the second page, the stray leaves the struck segment for the opening beside it, and the segment stands damaged into the day',
+    held.at.midnight.stray.state === 'Breaking' && held.at.day.site.state === 'Built' && held.at.day.site.health === held.at.midnight.site.health && held.at.day.site.health < 40 && !held.sim.stray.fell && held.at.day.stray === null,
+    `${JSON.stringify(held.at.midnight.site)} at midnight, ${JSON.stringify(held.at.day.site)} at ${held.at.day.minute}; damaged ${JSON.stringify(held.at.day.damaged)}`,
+  );
+
+  const rail = (tile) => aimSeven(NIGHT_VIEW, [[tile[0], tile[1], RAIL_RISE]])[0];
+  const segmentAt = (tile) => {
+    const { x, y } = aimSeven(NIGHT_VIEW, [[tile[0], tile[1], SEGMENT_MIDDLE]])[0];
+    return { x: x + SEGMENT_FACE, y };
+  };
+  const strayAt = (stop, aside = { x: 0, y: 0 }) => {
+    const { x, y } = aimSeven(NIGHT_VIEW, [[stop.stray.x - 0.5, stop.stray.y - 0.5, STRAY_MIDDLE]])[0];
+    return { x: x + aside.x, y: y + aside.y };
+  };
+  const segmentsRow = async (page) => {
+    const found = /Palisade segments(\d+)/.exec((await page.getByRole('status', { name: 'Stockpiles' }).textContent()) ?? '');
+    return found ? Number(found[1]) : null;
+  };
+  const heard = new Map();
+  const keepNews = async (page) => {
+    const lines = (await page.getByRole('log', { name: 'Settlement news' }).count()) > 0 ? await page.getByRole('log', { name: 'Settlement news' }).locator('p').allTextContents() : [];
+    for (const news of lines) if (!heard.has(news)) heard.set(news, clockText(await session.gameMinutes(page)));
+  };
+  const reachStop = async (page, stop) => {
+    await session.reach(page, stop);
+    await session.still(page);
+    await keepNews(page);
+  };
+  const away = async (page) => {
+    await page.keyboard.press('Escape');
+    await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+    await session.still(page);
+  };
+  const giveOrders = async (page) => {
+    await takeForageView(session, page, BREAKING_VIEW);
+    const [c0, c1, p0, p1] = aimSeven(BREAKING_VIEW, [chop.order.chop.slice(0, 2), chop.order.chop.slice(2), line.order.palisade.slice(0, 2), line.order.palisade.slice(2)], true);
+    await page.keyboard.press('KeyC');
+    await session.drag(page, c0, c1);
+    const chopped = await said(page, /trees? marked for felling/);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('KeyN');
+    const pending = `Release to place ${segmentWords(line.outcome.tiles)}.`;
+    await page.mouse.move(p0.x, p0.y, { steps: 3 });
+    await page.mouse.down();
+    await page.mouse.move(p1.x, p1.y, { steps: 8 });
+    const before = await said(page, pending);
+    await page.mouse.up();
+    const placed = await said(page, `${segmentWords(line.outcome.tiles)} placed.`);
+    await away(page);
+    await page.mouse.move(CLIP.width / 2, CLIP.height / 2);
+    await page.mouse.wheel(0, CLOSER_WHEEL);
+    await away(page);
+    return { chopped, before, placed, pending };
+  };
+  const shamblerReads = (read, stop, doing) => read?.title === 'Shambler' && read.rows.Doing === doing && read.rows.Health === `${stop.stray.health} of 15`;
+  const healthReads = (read, health) => read?.title === 'Palisade' && read.rows.Segment === 'Built' && read.rows.Health === `${health} of 40`;
+  const marks = (png, label) => {
+    const damaged = markPixels(png, CLIP.width, rail(segment));
+    const whole = markPixels(png, CLIP.width, rail(WHOLE_SEGMENT));
+    return { ok: damaged >= DAMAGE_LEAST && whole === 0, detail: `${damaged} damage-red pixels in the ${2 * DAMAGE_HALF} px box round the rail of (${segment}) ${label}, ${whole} round the whole segment (${WHOLE_SEGMENT}); needs at least ${DAMAGE_LEAST} and none` };
+  };
+
+  const first = await session.open(CLIP, { record: true, search: PALISADE_SEARCH, clock: 'paused' });
+  const { page } = first;
+  const given = await giveOrders(page);
+  session.check(
+    'at 08:00 on day 1 a Chop drag marks the trees and one drag of the Palisade tool down the column orders its 30 segments, as their status lines say',
+    given.chopped === `${chop.outcome.tiles} trees marked for felling.` && given.before === given.pending && given.placed === `${segmentWords(line.outcome.tiles)} placed.`,
+    `"${given.chopped}"; "${given.before}"; "${given.placed}"`,
+  );
+  await reachStop(page, BREAKING_STOPS.built);
+  await reachStop(page, BREAKING_STOPS.dusk);
+  session.check(`at ${at.dusk.minute} the Stockpiles panel counts the 30 segments, none of them damaged`, (await segmentsRow(page)) === 30 && at.dusk.damaged.length === 0, `Palisade segments ${await segmentsRow(page)}`);
+  await reachStop(page, BREAKING_STOPS.approach);
+  const alarmLine = `Day 7, ${stray.alarm.minute.slice(-5)}. A shambler comes from the ${stray.alarm.side}.`;
+  session.check(`the news says that a shambler comes from the ${stray.alarm.side}`, heard.has(alarmLine), `${[...heard.keys()].join(' | ') || 'no lines'}; wanted ${alarmLine}`);
+  const clipFrom = first.since();
+
+  await reachStop(page, BREAKING_STOPS.breaking);
+  const breaking = await click(page, strayAt(at.breaking, BREAKER_ASIDE));
+  await session.screenshot(page, 'breaking-1-shambler-panel');
+  session.check(
+    `at ${at.breaking.minute} the stray stands at the segment (${segment}), and its panel says it is breaking the palisade`,
+    shamblerReads(breaking, at.breaking, 'Breaking the palisade'),
+    `${text(breaking)}; src/sim: ${JSON.stringify(at.breaking.stray)}`,
+  );
+  await away(page);
+
+  await reachStop(page, BREAKING_STOPS.struck);
+  const struck = await click(page, segmentAt(segment));
+  await session.screenshot(page, 'breaking-2-segment-panel');
+  session.check(
+    `at ${at.struck.minute} the struck segment's panel reads its health below 40`,
+    healthReads(struck, at.struck.site.health) && at.struck.site.health < 40,
+    `${text(struck)}; src/sim: ${JSON.stringify(at.struck.site)}`,
+  );
+  await away(page);
+
+  await reachStop(page, BREAKING_STOPS.midnight);
+  const night = marks(await session.screenshot(page, 'breaking-3-mark-midnight'), `at ${at.midnight.minute}, health ${at.midnight.site.health}`);
+  session.check('at midnight the damaged segment wears its red mark and a whole segment wears none', night.ok, night.detail);
+
+  await reachStop(page, BREAKING_STOPS.standing);
+  const standingShot = await session.screenshot(page, 'breaking-4-last-blow');
+  const lastBlow = markPixels(standingShot, CLIP.width, rail(segment));
+  await reachStop(page, BREAKING_STOPS.fallen);
+  const fallenShot = await session.screenshot(page, 'breaking-5-fallen');
+  const fellLine = `Day 8, ${stray.fell.minute.slice(-5)}. A palisade segment fell.`;
+  session.check(`the news says that a palisade segment fell, at ${stray.fell.minute}`, heard.has(fellLine), `${[...heard.keys()].join(' | ') || 'no lines'}; wanted ${fellLine}`);
+  {
+    const counted = await segmentsRow(page);
+    const change = boxChange(standingShot, fallenShot, CLIP.width, { x: rail(segment).x - SEGMENT_HALF, y: rail(segment).y - SEGMENT_HALF, width: 2 * SEGMENT_HALF, height: 2 * SEGMENT_HALF });
+    const left = markPixels(fallenShot, CLIP.width, rail(segment));
+    session.check(
+      `at ${at.fallen.minute} the segment (${segment}) is gone from the picture with its mark, and the Stockpiles panel counts one segment fewer`,
+      at.standing.site.health === 2 && at.fallen.site.state === 'Free' && counted === 29 && change > SEGMENT_CHANGE && lastBlow >= DAMAGE_LEAST && left === 0,
+      `health ${at.standing.site.health} at ${at.standing.minute}; mean difference ${change.toFixed(1)} over the ${2 * SEGMENT_HALF} px box, needs more than ${SEGMENT_CHANGE}; damage-red ${lastBlow} before and ${left} after; Palisade segments ${counted}`,
+    );
+  }
+
+  await reachStop(page, BREAKING_STOPS.opening);
+  const inOpening = await click(page, strayAt(at.opening, OPENING_ASIDE));
+  await session.screenshot(page, 'breaking-6-opening');
+  session.check(
+    `at ${at.opening.minute} a click on the opening (${segment}) selects the stray that walks in through it`,
+    shamblerReads(inOpening, at.opening, 'Walking to the settlement') && tile(at.opening).join() === segment.join(),
+    `${text(inOpening)}; src/sim puts it at (${at.opening.stray.x.toFixed(2)}, ${at.opening.stray.y.toFixed(2)})`,
+  );
+  await away(page);
+  await reachStop(page, BREAKING_STOPS.inside);
+  const inside = await click(page, strayAt(at.inside));
+  session.check(
+    `at ${at.inside.minute} the stray stands inside the palisade, east of the column, on the camp's side`,
+    inside?.title === 'Shambler' && at.inside.stray.x > segment[0] + 1,
+    `${text(inside)}; src/sim puts it at (${at.inside.stray.x.toFixed(2)}, ${at.inside.stray.y.toFixed(2)})`,
+  );
+  await away(page);
+  const clipTo = first.since();
+  await session.finishClips(first.context, page, [{ label: 'breaking', from: clipFrom, to: clipTo, ...BREAKING_CLIP }]);
+  errors.push(...first.errors);
+
+  heard.clear();
+  const second = await session.open(CLIP, { search: PALISADE_SEARCH, clock: 'paused' });
+  const again = await giveOrders(second.page);
+  session.check('the second page gets the same orders', again.chopped === given.chopped && again.placed === given.placed, `"${again.chopped}"; "${again.placed}"`);
+  await reachStop(second.page, HELD_STOPS.midnight);
+  const beside = await click(second.page, segmentAt(HELD_STOPS.midnight.remove));
+  const removeButton = second.page.getByRole('button', { name: 'Remove the segment' });
+  const offered = beside?.title === 'Palisade' && (await removeButton.isVisible());
+  if (offered) await removeButton.click();
+  await session.settle(second.page);
+  await away(second.page);
+  session.check(
+    `at ${held.at.midnight.minute} the Remove button of the segment (${HELD_STOPS.midnight.remove}) beside the struck one takes it down`,
+    offered && (await segmentsRow(second.page)) === 29,
+    `${text(beside)}; Palisade segments ${await segmentsRow(second.page)}`,
+  );
+  await reachStop(second.page, HELD_STOPS.day);
+  const day = marks(await session.screenshot(second.page, 'breaking-7-mark-day'), `at ${held.at.day.minute}, health ${held.at.day.site.health}`);
+  session.check(`by day, at ${held.at.day.minute}, the damaged segment still wears its red mark and a whole segment wears none`, day.ok, day.detail);
+  const byDay = await click(second.page, segmentAt(segment));
+  await session.screenshot(second.page, 'breaking-8-segment-panel-day');
+  session.check(
+    `by day the damaged segment's panel reads the health the night left it`,
+    healthReads(byDay, held.at.day.site.health) && held.at.day.site.health < 40,
+    `${text(byDay)}; src/sim: ${JSON.stringify(held.at.day.site)}`,
+  );
+  await second.context.close();
+  errors.push(...second.errors);
+  session.check('no page errors', errors.length === 0, errors.join(' | ') || 'none');
+};
+
 const SWEEP = Object.keys(SCENARIOS).filter((name) => !SCENARIOS[name].gpu);
 const GPU_ONLY = Object.keys(SCENARIOS).filter((name) => SCENARIOS[name].gpu);
 

@@ -106,6 +106,42 @@ describe('the news of the frost', () => {
   });
 });
 
+describe('the news of the palisade', () => {
+  /** A frame of a settlement with nobody in it, at `tick`, after `fallen` segments fell. */
+  const frame = (tick: number, fallen: number) => ({
+    ...frameOf(createSim(mapFrom(Array.from({ length: 8 }, () => '.'.repeat(8))), { villagers: 0, monsters: 0, animals: false })).frame,
+    tick,
+    segmentsFallen: fallen,
+  });
+  const segmentLines = (news: ReturnType<typeof createNews>) => news.lines().map(({ text }) => text);
+
+  it('says a segment fell, once, and counts the segments that fell between two frames', () => {
+    const news = createNews(createOrders(mapFrom(Array.from({ length: 8 }, () => '.'.repeat(8)))));
+    news.hear(frame(1000, 0), 0);
+    expect(news.hear(frame(1001, 1), 100)).toBe(true);
+    expect(news.hear(frame(1002, 1), 200)).toBe(false);
+    expect(segmentLines(news)).toEqual(['Day 1, 16:00. A palisade segment fell.']);
+
+    const many = createNews(createOrders(mapFrom(Array.from({ length: 8 }, () => '.'.repeat(8)))));
+    many.hear(frame(1000, 2), 0);
+    many.hear(frame(1001, 5), 100);
+    expect(segmentLines(many)).toEqual(['Day 1, 16:00. 3 palisade segments fell.']);
+  });
+
+  it('counts the segments that fall soon after in the line of the first, and a later fall in a line of its own', () => {
+    const news = createNews(createOrders(mapFrom(Array.from({ length: 8 }, () => '.'.repeat(8)))));
+    news.hear(frame(1000, 0), 0);
+    news.hear(frame(1001, 1), 100);
+    news.hear(frame(1050, 1), 200);
+    news.hear(frame(1051, 3), 300);
+    expect(segmentLines(news)).toEqual(['Day 1, 16:00. 3 palisade segments fell.']);
+    news.hear(frame(1000 + TICKS_PER_DAY / 2, 3), 400);
+    news.hear(frame(1001 + TICKS_PER_DAY / 2, 4), 500);
+    expect(segmentLines(news)).toEqual(['Day 1, 16:00. 3 palisade segments fell.', 'Day 2, 04:00. A palisade segment fell.']);
+    expect(lineWords('segment fell', 0, [], [], 1493)).toBe('Day 1, 08:00. 1,493 palisade segments fell.');
+  });
+});
+
 describe('listNames', () => {
   it('names up to eight settlers, the whole of a new game, and counts the rest', () => {
     expect(listNames(['Merek'])).toBe('Merek');
@@ -264,6 +300,7 @@ describe('the settlement news', () => {
       frostAt: 25_400,
       fieldTiles: 0,
       frostLostThisYear: 0,
+      segmentsFallen: 0,
     });
     news.hear(frame(0, [0, 0, 0, 0, 0]), 0);
     for (let id = 0; id < 5; id++) news.hear(frame(1000 * (id + 1), [0, 1, 2, 3, 4].map((other) => (other <= id ? 1 : 0))), id * 1000);
@@ -305,6 +342,7 @@ describe('the settlement news', () => {
       frostAt: 25_400,
       fieldTiles: 0,
       frostLostThisYear: 0,
+      segmentsFallen: 0,
     });
     news.hear(frame(0, [0, 0, 0, 0, 0]), 0);
     for (let id = 0; id < 5; id++) news.hear(frame(1000 * (id + 1), [0, 1, 2, 3, 4].map((other) => (other <= id ? 1 : 0))), id * 1000);

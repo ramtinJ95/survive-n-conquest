@@ -31,6 +31,8 @@ export interface Sites {
   readonly places: Uint8Array;
   /** The player's switches on each finished building, a set of `SiteSwitch` bits. 0 at every other slot. */
   readonly switches: Uint8Array;
+  /** The health of each finished palisade segment, which shamblers' blows take. 0 at every other slot. */
+  readonly health: Uint8Array;
   /** One past the highest slot ever placed, so no site or building lies at or above it. It never shrinks. */
   used: number;
 }
@@ -124,14 +126,14 @@ export const SiteSwitch = {
 } as const;
 export type SiteSwitch = (typeof SiteSwitch)[keyof typeof SiteSwitch];
 
-/** Int32 values per changed site in `OrderChanges.sites`: slot, anchor x, anchor y, state, work, kind, places, switches. */
-export const SITE_CHANGE_STRIDE = 8;
+/** Int32 values per changed site in `OrderChanges.sites`: slot, anchor x, anchor y, state, work, kind, places, switches, health. */
+export const SITE_CHANGE_STRIDE = 9;
 
 /** What changed in the orders since the last frame, as the worker sends it to the main thread. */
 export interface OrderChanges {
   /** Pairs of a tile index and its claim now. */
   readonly claims: Int32Array;
-  /** Groups of `SITE_CHANGE_STRIDE`: a site slot, its anchor x and y, its state, its work, its kind, its places, and its switches now. */
+  /** Groups of `SITE_CHANGE_STRIDE`: a site slot, its anchor x and y, its state, its work, its kind, its places, its switches, and its health now. */
   readonly sites: Int32Array;
 }
 
@@ -149,6 +151,7 @@ export function createOrders(map: TileMap, camp: number = campTile(map)): Orders
       work: new Uint16Array(MAX_SITES),
       places: new Uint8Array(MAX_SITES),
       switches: new Uint8Array(MAX_SITES),
+      health: new Uint8Array(MAX_SITES),
       used: 0,
     },
     siteOf: new Int16Array(tiles).fill(-1),
@@ -184,7 +187,7 @@ function pointFootprint(orders: Orders, building: Building, x: number, y: number
   for (let ty = y0; ty < y0 + side; ty++) orders.siteOf.fill(slot, ty * size + x0, ty * size + x0 + side);
 }
 
-/** Places a site in a free slot or frees one. Either way the slot starts with no work, no places, and no switch set. */
+/** Places a site in a free slot or frees one. Either way the slot starts with no work, no places, no switch set, and no health. */
 function setSite(orders: Orders, slot: number, building: Building, x: number, y: number, state: SiteState): void {
   orders.sites.x[slot] = x;
   orders.sites.y[slot] = y;
@@ -193,6 +196,7 @@ function setSite(orders: Orders, slot: number, building: Building, x: number, y:
   orders.sites.work[slot] = 0;
   orders.sites.places[slot] = 0;
   orders.sites.switches[slot] = 0;
+  orders.sites.health[slot] = 0;
   orders.changes.slots[slot] = 1;
   orders.sites.used = Math.max(orders.sites.used, slot + 1);
   pointFootprint(orders, building, x, y, state === SiteState.Free ? -1 : slot);
@@ -207,6 +211,12 @@ export function setSiteWork(orders: Orders, slot: number, work: number): void {
 /** Sets how many places of a finished workplace the player wants filled, and lists the site for `takeOrderChanges`. */
 export function setSitePlaces(orders: Orders, slot: number, places: number): void {
   orders.sites.places[slot] = places;
+  orders.changes.slots[slot] = 1;
+}
+
+/** Sets the health of a finished palisade segment, and lists the site for `takeOrderChanges`. */
+export function setSiteHealth(orders: Orders, slot: number, health: number): void {
+  orders.sites.health[slot] = health;
   orders.changes.slots[slot] = 1;
 }
 
@@ -604,6 +614,7 @@ export function takeOrderChanges(orders: Orders): OrderChanges {
     changed[at + 5] = sites.kind[slot]!;
     changed[at + 6] = sites.places[slot]!;
     changed[at + 7] = sites.switches[slot]!;
+    changed[at + 8] = sites.health[slot]!;
     at += SITE_CHANGE_STRIDE;
     changes.slots[slot] = 0;
   }
@@ -631,6 +642,7 @@ export function applyOrderChanges(orders: Orders, { claims, sites }: OrderChange
     orders.sites.kind[slot] = sites[i + 5]!;
     orders.sites.places[slot] = sites[i + 6]!;
     orders.sites.switches[slot] = sites[i + 7]!;
+    orders.sites.health[slot] = sites[i + 8]!;
     orders.sites.used = Math.max(orders.sites.used, slot + 1);
     if (sites[i + 3] !== SiteState.Free) pointFootprint(orders, sites[i + 5] as Building, sites[i + 1]!, sites[i + 2]!, slot);
   }

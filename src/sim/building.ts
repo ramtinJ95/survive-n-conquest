@@ -1,15 +1,14 @@
-import { Building, Job, MAX_SIDE, footprintStart, kindOf, needOf, siteX0, siteY0 } from './buildings';
-import { closeFlowTiles } from './flowField';
+import { Building, Job, MAX_SIDE, SEGMENT_HEALTH, footprintStart, kindOf, needOf, siteX0, siteY0 } from './buildings';
 import { GOOD_KINDS, Good, STACK_LIMIT, type Unit } from './goods';
 import { openHouse } from './households';
 import { openWorkplace } from './jobs';
 import { TileKind, type TileMap, sideOf } from './map';
-import { Claim, MAX_SITES, type Orders, SiteState, finishSite, removeSegment, setSiteWork } from './orders';
+import { Claim, MAX_SITES, type Orders, SiteState, finishSite, removeSegment, setSiteHealth, setSiteWork } from './orders';
 import { planPath } from './paths';
 import type { Sim } from './sim';
 import type { TaskKind } from './tasks';
 import { openStore } from './stores';
-import { changeTile, noteTileChange } from './tileChanges';
+import { changeTile, closeTiles, noteTileChange } from './tileChanges';
 import { type TileSet, createTileSet, nearestOpen, setOpen } from './tileSet';
 import { resetWorkplaceYears } from './workplaceYears';
 
@@ -147,10 +146,11 @@ export function deliver(sim: Sim, slot: number, good: Good): void {
 
 /**
  * Turns a site whose work is done into a building. Its materials are used up,
- * its tiles stop walkers, and the routes are brought up to date in place. The
- * villagers leave the land it closed once the work that finished it ends. A
- * house becomes the home of a household that has none, and a workplace asks
- * for all its places and fills them.
+ * its tiles stop walkers, and the routes are brought up to date in place. A
+ * palisade segment starts at full health, and the monsters' field weighs it
+ * rather than stopping at it. The villagers leave the land it closed once the
+ * work that finished it ends. A house becomes the home of a household that has
+ * none, and a workplace asks for all its places and fills them.
  */
 export function finishBuilding(sim: Sim, slot: number): void {
   const { map, orders, siteTasks } = sim;
@@ -165,22 +165,29 @@ export function finishBuilding(sim: Sim, slot: number): void {
   }
   finishSite(orders, slot);
   if (orders.sites.kind[slot] === Building.House) openHouse(sim.households, sim.villagers, slot);
+  if (orders.sites.kind[slot] === Building.Palisade) {
+    sim.segments[siteAnchor(orders, slot)] = 1;
+    setSiteHealth(orders, slot, SEGMENT_HEALTH);
+  }
   openStore(orders, sim.stores, slot);
-  closeFlowTiles(map, sim.flow, siteTasks.closing, tiles);
+  closeTiles(sim, siteTasks.closing, tiles);
   sim.tally.built += 1;
   refreshSite(sim, slot);
   if (kindOf(orders.sites, slot).places > 0) openWorkplace(sim, slot);
 }
 
 /**
- * Takes down a finished palisade segment. Its tile opens as grass, its slot is
- * free, and its logs are gone. A slot that holds no finished segment is left as it is.
+ * Takes down a finished palisade segment, as the player does from its panel
+ * and as one falls to shamblers' blows. Its tile opens as grass in both routes,
+ * its slot is free, and its logs are gone. A slot that holds no finished
+ * segment is left as it is.
  */
 export function takeDownSegment(sim: Sim, slot: number): void {
   const { sites } = sim.orders;
   if (slot < 0 || slot >= MAX_SITES || sites.state[slot] !== SiteState.Built || sites.kind[slot] !== Building.Palisade) return;
   const tile = siteAnchor(sim.orders, slot);
   removeSegment(sim.orders, slot);
+  sim.segments[tile] = 0;
   changeTile(sim, tile, TileKind.Grass);
 }
 

@@ -5,12 +5,13 @@ import {
   InstancedBufferAttribute,
   InstancedMesh,
   type Material,
+  MeshBasicMaterial,
   MeshDepthMaterial,
   Object3D,
   RGBADepthPacking,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BUILDINGS, Building, type BuildingName, kindOf, siteMidX, siteMidY, siteX0, siteY0 } from '../sim/buildings';
+import { BUILDINGS, Building, type BuildingName, SEGMENT_HEALTH, kindOf, siteMidX, siteMidY, siteX0, siteY0 } from '../sim/buildings';
 import type { TileMap } from '../sim/map';
 import { MAX_SITES, type Orders, SiteState, type Sites } from '../sim/orders';
 import {
@@ -166,6 +167,24 @@ function looks(shapes: Shapes): Readonly<Record<Building, Look>> {
   };
 }
 
+/**
+ * The mark of a damaged palisade segment: a band round its stakes, centered on
+ * its rail, that grows from `least` to `most` tall with the share of its health
+ * lost. It is unlit and drawn past the fog, so it keeps its color at midnight
+ * and at the farthest view.
+ */
+const DAMAGE_MARK = { color: '#ff2b1c', out: 0.06, least: 0.15, most: 1.3 };
+
+function damageMarks(): InstancedMesh {
+  const { color, out } = DAMAGE_MARK;
+  const side = PALISADE_LOOK.side + 2 * out;
+  const mesh = new InstancedMesh(new BoxGeometry(side, 1, side), new MeshBasicMaterial({ color, toneMapped: false, fog: false }), MAX_SITES);
+  mesh.name = 'palisade-damage';
+  mesh.count = 0;
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
 /** One kind's building and scaffold meshes, and the height above which a finished one is never cut. */
 function meshesOf(name: BuildingName, { shape, walls }: Look) {
   shape.computeBoundingBox();
@@ -209,6 +228,7 @@ export function createSites(map: TileMap, shapes: Shapes) {
   const half = map.size / 2;
   const look = looks(shapes);
   const kinds = Object.values(Building).map((building) => meshesOf(BUILDINGS[building].name, look[building]));
+  const damage = damageMarks();
   const pose = new Object3D();
 
   /** Redraws every site and building from the orders. */
@@ -218,6 +238,7 @@ export function createSites(map: TileMap, shapes: Shapes) {
       kind.count = 0;
       kind.underWork = 0;
     }
+    let damaged = 0;
     for (let slot = 0; slot < MAX_SITES; slot++) {
       const state = sites.state[slot]!;
       const work = sites.work[slot]!;
@@ -230,7 +251,18 @@ export function createSites(map: TileMap, shapes: Shapes) {
       kind.rise.setX(kind.count, state === SiteState.Built ? kind.top + 1 : heightShareAt(Math.min(work, workTicks) / workTicks, kind.walls) * kind.top);
       kind.count++;
       if (state === SiteState.Site) kind.scaffold.setMatrixAt(kind.underWork++, pose.matrix);
+      const health = sites.health[slot]!;
+      if (state === SiteState.Built && sites.kind[slot] === Building.Palisade && health < SEGMENT_HEALTH) {
+        const { least, most } = DAMAGE_MARK;
+        pose.position.y += PALISADE_LOOK.rail.height;
+        pose.scale.y = least + ((most - least) * (SEGMENT_HEALTH - health)) / SEGMENT_HEALTH;
+        pose.updateMatrix();
+        damage.setMatrixAt(damaged++, pose.matrix);
+        pose.scale.y = 1;
+      }
     }
+    damage.count = damaged;
+    damage.instanceMatrix.needsUpdate = true;
     for (const { building, scaffold, rise, count, underWork } of kinds) {
       building.count = count;
       building.instanceMatrix.needsUpdate = true;
@@ -245,6 +277,8 @@ export function createSites(map: TileMap, shapes: Shapes) {
     buildings: kinds.map(({ building }) => building),
     /** Each kind's scaffolds, by `Building`. */
     scaffolds: kinds.map(({ scaffold }) => scaffold),
+    /** The marks of the damaged palisade segments. */
+    damage,
     show,
   };
 }

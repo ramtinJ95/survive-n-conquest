@@ -4,7 +4,7 @@ import type { MarkPlace, createSelectionMark } from '../render/selectionMark';
 import { GROWN_AGE, WORK_AGE } from '../sim/aging';
 import { AnimalState } from '../sim/animals';
 import { BUILDING } from '../sim/building';
-import { BUILDINGS, Building, type BuildingName, Job, jobAt, kindOf, siteMidX, siteMidY, withinReach } from '../sim/buildings';
+import { BUILDINGS, Building, type BuildingName, Job, SEGMENT_HEALTH, jobAt, kindOf, siteMidX, siteMidY, withinReach } from '../sim/buildings';
 import { SEASONS, TICKS_PER_DAY, dateAt, seasonIndexAt, tickOfDay, tickOfSeason } from '../sim/calendar';
 import { isNight } from '../sim/daylight';
 import { CAMP_RADIUS, underCamp } from '../sim/camp';
@@ -348,10 +348,11 @@ export const DOING_WORDS = {
 } as const satisfies Readonly<Record<string, DoingWords>>;
 
 /** What a shambler does, in words, by its `MonsterState`. */
-export const SHAMBLER_WORDS: Readonly<Record<typeof MonsterState.Walking | typeof MonsterState.TurningBack | typeof MonsterState.Attacking, string>> = {
+export const SHAMBLER_WORDS: Readonly<Record<Exclude<MonsterState, typeof MonsterState.Gone | typeof MonsterState.Looping>, string>> = {
   [MonsterState.Walking]: 'Walking to the settlement',
   [MonsterState.TurningBack]: 'Turning back',
   [MonsterState.Attacking]: 'Attacking a settler',
+  [MonsterState.Breaking]: 'Breaking the palisade',
 };
 
 /** The fixed words of the panel rows outside `Doing`, by row. */
@@ -367,7 +368,7 @@ export const ROW_WORDS = {
   levy: { called: 'Called by the bell', exempt: 'Exempt', levied: (men: number) => `${men} levied` },
   levyButton: { exempt: { text: 'Exempt', name: 'Exempt from the levy' }, call: { text: 'Call', name: 'Call to the levy' } },
   health: (health: number) => `${health} of ${VILLAGER_HEALTH}, wounded`,
-  segment: { built: 'Built' },
+  segment: { built: 'Built', health: (health: number) => `${health} of ${SEGMENT_HEALTH}` },
   removeButton: { text: 'Remove', name: 'Remove the segment' },
 } as const;
 
@@ -967,6 +968,7 @@ export const PANELS: Panels = {
         read: () => ROW_WORDS.segment.built,
         buttons: [{ text: ROW_WORDS.removeButton.text, name: ROW_WORDS.removeButton.name, press: (_facts, { slot }) => ({ kind: 'removeSegment', slot }) }],
       },
+      { label: 'Health', read: ({ orders }, { slot }) => ROW_WORDS.segment.health(orders.sites.health[slot]!) },
     ],
   },
   spearmakerSite: sitePanel(Building.Spearmaker),
