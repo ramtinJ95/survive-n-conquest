@@ -86,8 +86,7 @@ function standsOn(sim: Sim, tile: number): boolean {
  * Shuts every closing gate whose tile no living villager stands on, in one
  * change of the settlers' field, and returns whether any shut, so that the
  * villagers settle. It runs once the villagers moved, so a gate shuts in the
- * tick its last walker steps off it, and the routes are planned again before
- * anyone moves on.
+ * tick its last walker steps off it.
  */
 export function closeGates(sim: Sim): boolean {
   const { gates, orders } = sim;

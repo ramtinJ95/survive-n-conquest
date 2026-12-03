@@ -766,8 +766,8 @@ function routeStands(map: TileMap, villagers: Villagers, id: number): boolean {
  *
  * Where gates shut, nobody moves, and nobody plans a route again at once: a
  * route across a shut gate is planned again where its walker meets the gate,
- * by `walkRoute`. A gate many routes cross would otherwise plan them all in
- * the tick it shuts, as 1,066 of them, 155 ms, on the benchmark's 512 map.
+ * by `walkRoute`, since a gate that many routes cross would otherwise plan
+ * them all in the tick it shuts.
  */
 function leaveClosedLand(sim: Sim, moves: boolean): void {
   const { map, flow, villagers, monsters, animals, lostLand } = sim;
@@ -799,7 +799,7 @@ function leaveClosedLand(sim: Sim, moves: boolean): void {
   for (let row = 0; row < MAX_ANIMALS; row++) if (animals.state[row] !== AnimalState.Gone) standOn(sim, animals.x, animals.y, row, grazed);
 }
 
-/** Settles the villagers after closing gates shut, in the tick they shut, by `leaveClosedLand`: tasks and routes, and nobody moves. */
+/** Settles the villagers after closing gates shut, in the tick they shut, by `leaveClosedLand`: tasks on the land cut off end, and nobody moves. */
 export function settleShutGates(sim: Sim): void {
   leaveClosedLand(sim, false);
 }
