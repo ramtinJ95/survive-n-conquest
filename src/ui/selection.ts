@@ -1,4 +1,5 @@
 import type { PerspectiveCamera } from 'three';
+import { type PickedTile, createPicker } from '../render/pick';
 import { type Selection, pickSelection } from '../render/pickSelection';
 import type { MarkPlace, createSelectionMark } from '../render/selectionMark';
 import { GROWN_AGE, WORK_AGE } from '../sim/aging';
@@ -24,6 +25,7 @@ import { MonsterState, SHAMBLER_HEALTH } from '../sim/monsters';
 import { Sex, nameOf } from '../sim/names';
 import { Claim, type Orders, SiteState, SiteSwitch, switchedOn } from '../sim/orders';
 import type { Command } from '../sim/sim';
+import { PostKind, SQUAD_MEN, SquadKind } from '../sim/squads';
 import { STOCKING } from '../sim/stocking';
 import {
   BARN_FOOD_LIMIT,
@@ -81,6 +83,12 @@ export interface Facts {
     | 'worn'
     | 'leaves'
     | 'weapons'
+    | 'squads'
+    | 'squadKinds'
+    | 'squadNumbers'
+    | 'squadPosts'
+    | 'squadMen'
+    | 'squadTiles'
     | 'levyStands'
     | 'causes'
     | 'ages'
@@ -106,6 +114,7 @@ export interface Facts {
 }
 
 type VillagerSelection = Extract<Selection, { kind: 'villager' }>;
+type SquadSelection = Extract<Selection, { kind: 'squad' }>;
 type ShamblerSelection = Extract<Selection, { kind: 'shambler' }>;
 type BuildingSelection = Extract<Selection, { kind: 'building' }>;
 type CampSelection = Extract<Selection, { kind: 'camp' }>;
@@ -115,7 +124,7 @@ type CampSelection = Extract<Selection, { kind: 'camp' }>;
  * as a site and one for it finished, by its kind and its state in the sites
  * table, so a kind added to `BUILDINGS` needs both here.
  */
-type PanelSelections = { readonly villager: VillagerSelection; readonly shambler: ShamblerSelection; readonly camp: CampSelection } & {
+type PanelSelections = { readonly villager: VillagerSelection; readonly squad: SquadSelection; readonly shambler: ShamblerSelection; readonly camp: CampSelection } & {
   readonly [N in BuildingName]: BuildingSelection;
 } & { readonly [N in BuildingName as `${N}Site`]: BuildingSelection };
 
@@ -129,6 +138,8 @@ interface Button<S> {
   readonly name: string | ((facts: Facts, selection: S) => string);
   /** True while a press would change nothing, as at either end of a range. */
   readonly disabled?: (facts: Facts, selection: S) => boolean;
+  /** Whether the button shows. A button without it always does. */
+  readonly shows?: (facts: Facts, selection: S) => boolean;
   /** The command a press sends to the simulation. */
   readonly press: (facts: Facts, selection: S) => Command;
 }
@@ -617,13 +628,33 @@ export const LEVY_WORDS = {
   standing: 'Levied, standing at the camp',
   fighting: 'Levied, fighting a shambler',
   shutOut: 'Levied, shut out by a closed gate',
+  posting: 'Levied, walking to his post',
+  holding: 'Levied, holding his post',
 } as const;
 
-/** A levied man stands at the camp once he is on its disc, and walks back to it from the levy's ground after a fight. */
-function levyDoing({ map, camp, frame }: Facts, id: number): string {
+/** The tile of the line that a man's place holds while his squad is posted, or -1. */
+function postTile({ frame }: Facts, id: number): number {
+  const squad = frame.squads[id]!;
+  if (squad < 0 || frame.squadPosts[squad] === PostKind.None) return -1;
+  for (let at = squad * SQUAD_MEN; at < (squad + 1) * SQUAD_MEN; at++) if (frame.squadMen[at] === id) return frame.squadTiles[at]!;
+  return -1;
+}
+
+/** Whether a man stands on the tile of his post. */
+const holding = ({ map, frame }: Facts, id: number, tile: number) =>
+  frame.states[id] === VillagerState.Standing && tileAt(map, frame.villagers[id * 2]!, frame.villagers[id * 2 + 1]!) === tile;
+
+/**
+ * A levied man stands at the camp once he is on its disc, and walks back to it from the levy's ground after a fight.
+ * A posted man holds his post once he stands on its tile. One with no tile of the line serves at the camp.
+ */
+function levyDoing(facts: Facts, id: number): string {
+  const { map, camp, frame } = facts;
   if (frame.tasks[id] === ARMING_TASK) return LEVY_WORDS.arming;
   if (frame.states[id] === VillagerState.Fighting) return LEVY_WORDS.fighting;
   if (frame.states[id] === VillagerState.ShutOut) return LEVY_WORDS.shutOut;
+  if (frame.states[id] === VillagerState.Posting) return LEVY_WORDS.posting;
+  if (holding(facts, id, postTile(facts, id))) return LEVY_WORDS.holding;
   if (frame.states[id] !== VillagerState.Standing) return LEVY_WORDS.marching;
   const dx = frame.villagers[id * 2]! - ((camp % map.size) + 0.5);
   const dy = frame.villagers[id * 2 + 1]! - (Math.floor(camp / map.size) + 0.5);
@@ -912,6 +943,58 @@ const DOORS_WORDS: Readonly<Record<Exclude<GateState, typeof GateState.None>, st
   [GateState.Closed]: ROW_WORDS.doors.closed,
 };
 
+const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth'];
+
+/** A squad's number as its name says it: in words up to the twelfth, then as `13th`, `21st`, `22nd`, `112th`. */
+export function ordinal(number: number): string {
+  if (number <= ORDINALS.length) return ORDINALS[number - 1]!;
+  const suffix = Math.floor(number / 10) % 10 === 1 ? 'th' : (['th', 'st', 'nd', 'rd'][number % 10] ?? 'th');
+  return `${number}${suffix}`;
+}
+
+/** The words of a squad's panel: its name by its kind and number, where it is posted, and what it does. */
+export const SQUAD_WORDS = {
+  title: { [SquadKind.Levy]: (number: number) => `Levy, ${ordinal(number)} squad` } satisfies Readonly<Record<Exclude<SquadKind, typeof SquadKind.Free>, (number: number) => string>>,
+  note: 'Right-click a tile to post it.',
+  spears: (spears: number, men: number) => `${spears} of ${men}`,
+  post: {
+    [PostKind.None]: 'None, at the camp',
+    [PostKind.Gate]: 'A gate',
+    [PostKind.Gap]: 'A gap',
+    [PostKind.Section]: 'A section of the palisade',
+    [PostKind.Ground]: 'Open ground',
+  } satisfies Readonly<Record<PostKind, string>>,
+  takeOffButton: { text: 'Take off', name: 'Take the squad off its post' },
+  doing: {
+    fighting: 'Fighting',
+    posting: 'Walking to its post',
+    holding: 'Holding its post',
+    marching: 'Walking to the camp',
+    standing: 'Standing at the camp',
+  },
+} as const;
+
+/** The living men of a squad, each with the tile of the line his place holds, or -1. */
+function membersOf({ frame }: Facts, squad: number): { readonly id: number; readonly tile: number }[] {
+  const members = [];
+  for (let at = squad * SQUAD_MEN; at < (squad + 1) * SQUAD_MEN; at++) {
+    const id = frame.squadMen[at]!;
+    if (id >= 0 && frame.states[id] !== VillagerState.Dead) members.push({ id, tile: frame.squadTiles[at]! });
+  }
+  return members;
+}
+
+const posted = ({ frame }: Facts, squad: number) => frame.squadPosts[squad] !== PostKind.None;
+
+/** What a squad does: fighting while any of its men fights, else, posted, walking there until every man with a tile stands on it, or, at the camp, walking there until every man stands at it. */
+function squadDoing(facts: Facts, squad: number): string {
+  const { doing } = SQUAD_WORDS;
+  const members = membersOf(facts, squad);
+  if (members.some(({ id }) => facts.frame.states[id] === VillagerState.Fighting)) return doing.fighting;
+  if (posted(facts, squad)) return members.every(({ id, tile }) => tile < 0 || holding(facts, id, tile)) ? doing.holding : doing.posting;
+  return members.every(({ id }) => levyDoing(facts, id) === LEVY_WORDS.standing) ? doing.standing : doing.marching;
+}
+
 /** Every panel. A row or a control added here shows in the panel of its kind. */
 export const PANELS: Panels = {
   villager: {
@@ -939,6 +1022,34 @@ export const PANELS: Panels = {
         shows: ({ frame }, { id }) => frame.states[id] !== VillagerState.Dead && frame.health[id]! < VILLAGER_HEALTH,
         read: ({ frame }, { id }) => ROW_WORDS.health(frame.health[id]!),
       },
+    ],
+  },
+  squad: {
+    title: ({ frame }, { squad }) => SQUAD_WORDS.title[frame.squadKinds[squad] as Exclude<SquadKind, typeof SquadKind.Free>](frame.squadNumbers[squad]!),
+    note: SQUAD_WORDS.note,
+    rows: [
+      { label: 'Men', read: (facts, { squad }) => String(membersOf(facts, squad).length) },
+      {
+        label: 'Spears',
+        read: (facts, { squad }) => {
+          const members = membersOf(facts, squad);
+          return SQUAD_WORDS.spears(members.filter(({ id }) => facts.frame.weapons[id] === Good.Spear).length, members.length);
+        },
+      },
+      { label: 'Wounded', read: (facts, { squad }) => String(membersOf(facts, squad).filter(({ id }) => facts.frame.health[id]! < VILLAGER_HEALTH).length) },
+      {
+        label: 'Post',
+        read: ({ frame }, { squad }) => SQUAD_WORDS.post[frame.squadPosts[squad] as PostKind],
+        buttons: [
+          {
+            text: SQUAD_WORDS.takeOffButton.text,
+            name: SQUAD_WORDS.takeOffButton.name,
+            shows: (facts, { squad }) => posted(facts, squad),
+            press: (_facts, { squad }) => ({ kind: 'unpostSquad', squad }),
+          },
+        ],
+      },
+      { label: 'Doing', read: (facts, { squad }) => squadDoing(facts, squad) },
     ],
   },
   shambler: {
@@ -1072,7 +1183,7 @@ function show<K extends PanelKind>(panels: Panels, kind: K, selection: PanelSele
       label,
       value: read(facts, selection),
       ...(buttons && {
-        buttons: buttons.map(({ text, name, disabled, press }) => ({
+        buttons: buttons.filter(({ shows }) => shows?.(facts, selection) ?? true).map(({ text, name, disabled, press }) => ({
           text: typeof text === 'string' ? text : text(facts, selection),
           name: typeof name === 'string' ? name : name(facts, selection),
           disabled: disabled?.(facts, selection) ?? false,
@@ -1085,9 +1196,11 @@ function show<K extends PanelKind>(panels: Panels, kind: K, selection: PanelSele
 
 /**
  * The selection while what it names still stands, or null: a site cancelled or its slot taken by a site elsewhere
- * clears it, and so does a shambler gone from `monsterStates`.
+ * clears it, and so does a shambler gone from `monsterStates`, and a squad once the man it was picked by no longer
+ * serves in its row of `squads`.
  */
-export function keepSelection(selection: Selection | null, orders: Orders, monsterStates: Uint8Array = new Uint8Array(0)): Selection | null {
+export function keepSelection(selection: Selection | null, orders: Orders, monsterStates: Uint8Array = new Uint8Array(0), squads: Int16Array = new Int16Array(0)): Selection | null {
+  if (selection?.kind === 'squad') return squads[selection.id] === selection.squad ? selection : null;
   if (selection?.kind === 'shambler') return (monsterStates[selection.row] ?? MonsterState.Gone) === MonsterState.Gone ? null : selection;
   if (selection?.kind !== 'building') return selection;
   const { state, x, y } = orders.sites;
@@ -1095,11 +1208,25 @@ export function keepSelection(selection: Selection | null, orders: Orders, monst
   return standing && y[selection.slot]! * orders.size + x[selection.slot]! === selection.anchor ? selection : null;
 }
 
+/**
+ * What a click selects from what it picked and what was selected: a levied man of a squad picks his squad, and a
+ * click on the man the squad was picked by picks the man, so clicks on him go from the squad to him and back.
+ */
+export function clickSelection(picked: Selection | null, current: Selection | null, squads: Int16Array): Selection | null {
+  if (picked?.kind !== 'villager') return picked;
+  const squad = squads[picked.id] ?? -1;
+  if (squad < 0) return picked;
+  const again = current?.kind === 'squad' && current.squad === squad && current.id === picked.id;
+  return again ? picked : { kind: 'squad', squad, id: picked.id };
+}
+
 /** What the panel of a standing selection says. */
 export function readPanel(selection: Selection, facts: Facts, panels: Panels = PANELS): PanelText {
   switch (selection.kind) {
     case 'villager':
       return show(panels, 'villager', selection, facts);
+    case 'squad':
+      return show(panels, 'squad', selection, facts);
     case 'shambler':
       return show(panels, 'shambler', selection, facts);
     case 'building': {
@@ -1111,13 +1238,23 @@ export function readPanel(selection: Selection, facts: Facts, panels: Panels = P
   }
 }
 
+/** The tiles a selected squad's line holds, one per place, -1 for a place with none, or null while no posted squad is selected. */
+export function lineOf(selection: Selection | null, { frame }: Facts): Int32Array | null {
+  if (selection?.kind !== 'squad' || frame.squadPosts[selection.squad] === PostKind.None) return null;
+  return frame.squadTiles.subarray(selection.squad * SQUAD_MEN, (selection.squad + 1) * SQUAD_MEN);
+}
+
 /** The ring around a building clears the corners of its footprint by this much, in tiles. */
 const MARK_CLEARANCE = 0.18;
 
-/** Where the mark of a standing selection goes on the map, or null while a selected settler is inside its house or once it died, or once a selected shambler is gone. */
+/**
+ * Where the mark of a standing selection goes on the map, or null while a selected settler is inside its house or
+ * once it died, or once a selected shambler is gone. A squad's ring is on the man it was picked by.
+ */
 export function markPlace(selection: Selection, { map, orders, camp, frame }: Facts): MarkPlace | null {
   switch (selection.kind) {
     case 'villager':
+    case 'squad':
       if (frame.states[selection.id] === VillagerState.Inside || frame.states[selection.id] === VillagerState.Dead) return null;
       return { x: frame.villagers[selection.id * 2]!, y: frame.villagers[selection.id * 2 + 1]!, radius: 0.55 };
     case 'shambler':
@@ -1130,6 +1267,11 @@ export function markPlace(selection: Selection, { map, orders, camp, frame }: Fa
     case 'camp':
       return { x: (camp % map.size) + 0.5, y: Math.floor(camp / map.size) + 0.5, radius: CAMP_RADIUS + 0.3 };
   }
+}
+
+/** The order a right-click on a tile gives while a squad is selected: post it there. Off the map, or with no squad selected, none. */
+export function postCommand(selection: Selection | null, tile: PickedTile): Command | null {
+  return selection?.kind === 'squad' && tile.onMap ? { kind: 'postSquad', squad: selection.squad, x: tile.x, y: tile.y } : null;
 }
 
 /** The most a press may travel, in pixels, and still count as a click rather than a drag of the camera. */
@@ -1154,13 +1296,17 @@ interface SelectionSetup {
   readonly panels?: Panels;
 }
 
+const MAIN_BUTTON = 0;
+const SECONDARY_BUTTON = 2;
+
 /**
  * Lets the player select a settler, a shambler, a building, or the camp with a click while
  * no order tool is active, rings it on the map, and says in a panel what it is
  * and what it is doing. A click on bare ground, the close button, or Escape
- * clears the selection.
+ * clears the selection. A right-click on a tile posts a selected squad there.
  */
 export function mountSelection(root: HTMLElement, { map, orders, fields, camp, canvas, camera, mark, mainButtonPans, send, panels = PANELS }: SelectionSetup) {
+  const pick = createPicker(map, camera);
   const panel = document.createElement('section');
   panel.className = 'selection';
   panel.setAttribute('role', 'region');
@@ -1187,14 +1333,14 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
   const facts = (): Facts | null => (frame ? { map, orders, fields, camp, frame } : null);
 
   const refresh = () => {
-    selection = keepSelection(selection, orders, frame?.monsterStates);
+    selection = keepSelection(selection, orders, frame?.monsterStates, frame?.squads);
     const known = facts();
     if (!selection || !known) {
       panel.hidden = true;
       return;
     }
     text = readPanel(selection, known, panels);
-    const layout = [text.kind, ...text.rows.map(({ label }) => label)].join('|');
+    const layout = [text.kind, ...text.rows.map(({ label, buttons = [] }) => `${label}:${buttons.length}`)].join('|');
     if (layout !== shown) {
       shown = layout;
       values = text.rows.map(() => document.createElement('span'));
@@ -1247,9 +1393,10 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
   close.addEventListener('mousedown', (event) => event.preventDefault());
   close.addEventListener('click', () => select(null));
 
-  let press: { pointer: number; x: number; y: number; travel: number } | null = null;
+  let press: { pointer: number; button: number; x: number; y: number; travel: number } | null = null;
   canvas.addEventListener('pointerdown', (event) => {
-    press = event.button === 0 && mainButtonPans() ? { pointer: event.pointerId, x: event.clientX, y: event.clientY, travel: 0 } : null;
+    const counts = event.button === MAIN_BUTTON || (event.button === SECONDARY_BUTTON && selection?.kind === 'squad');
+    press = counts && mainButtonPans() ? { pointer: event.pointerId, button: event.button, x: event.clientX, y: event.clientY, travel: 0 } : null;
   });
   canvas.addEventListener('pointermove', (event) => {
     if (press?.pointer !== event.pointerId) return;
@@ -1260,11 +1407,16 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
   canvas.addEventListener('pointerup', (event) => {
     const pressed = press;
     press = null;
-    if (event.button !== 0 || pressed?.pointer !== event.pointerId || !mainButtonPans() || !frame) return;
+    if (pressed?.pointer !== event.pointerId || event.button !== pressed.button || !mainButtonPans() || !frame) return;
     const travel = pressed.travel + Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y);
     if (travel > CLICK_TRAVEL_PX) return;
+    if (event.button === SECONDARY_BUTTON) {
+      const command = postCommand(selection, pick(event.clientX, event.clientY, canvas.clientWidth, canvas.clientHeight));
+      if (command) send(command);
+      return;
+    }
     const scene = { map, orders, camp, villagers: frame.villagers, states: frame.states, monsters: frame.monsters, monsterStates: frame.monsterStates };
-    select(pickSelection(scene, camera, event.clientX, event.clientY, canvas.clientWidth, canvas.clientHeight));
+    select(clickSelection(pickSelection(scene, camera, event.clientX, event.clientY, canvas.clientWidth, canvas.clientHeight), selection, frame.squads));
   });
   canvas.addEventListener('pointercancel', () => {
     press = null;
@@ -1281,10 +1433,11 @@ export function mountSelection(root: HTMLElement, { map, orders, fields, camp, c
       frame = data;
       refresh();
     },
-    /** Moves the mark onto the selection, as a settler walks. Call once a frame, after the camera moved and before the scene renders. */
+    /** Moves the mark onto the selection, as a settler walks, and onto a selected squad's line. Call once a frame, after the camera moved and before the scene renders. */
     follow() {
       const known = facts();
       mark.show(selection && known ? markPlace(selection, known) : null, camera, canvas.clientHeight);
+      mark.showLine(known ? lineOf(selection, known) : null, camera, canvas.clientHeight);
     },
   };
 }

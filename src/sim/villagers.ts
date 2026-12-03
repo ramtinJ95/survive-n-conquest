@@ -3,7 +3,7 @@ import { GROWN_AGE, ageAt } from './aging';
 import { nearestDoor } from './buildings';
 import { TICKS_PER_SECOND } from './calendar';
 import { CAMP_RADIUS } from './camp';
-import { LEVY_GROUND, NEVER_STRUCK, VILLAGER_HEALTH, campFoe, villagerBlow } from './combat';
+import { LEVY_GROUND, NEVER_STRUCK, VILLAGER_HEALTH, blowReaches, campFoe, villagerBlow } from './combat';
 import { isColdNight, isNight } from './daylight';
 import { EATING, wantsMeal } from './eating';
 import type { FlowField } from './flowField';
@@ -16,8 +16,9 @@ import { hashUnit } from './noise';
 import { NAMES, Sex } from './names';
 import { COLD, HUNGER, type Need, WARM_SOURCES, eat, lightFire, meetNeed, storeOf, wanting, warmth } from './needs';
 import { MonsterState, settleTrail } from './monsters';
-import { MAX_PATH, planPath } from './paths';
+import { MAX_PATH, planPath, planPathOffGates } from './paths';
 import type { Sim } from './sim';
+import { leaveSquad, marchBack, postTileOf, squadFoe } from './squads';
 import { CAMP_STORE } from './stores';
 import { endTask, loseTasks, stands, takeTask, taskKind } from './tasks';
 import { Cause, Leave, NO_TASK, THINK_GROUPS, VILLAGER_ROWS, VillagerState } from './villagerState';
@@ -127,6 +128,11 @@ export interface Villagers {
   readonly weapon: Uint8Array;
   /** 1 once the villager's meal and night are judged tonight, until the dawn. A villager is judged once a night, wherever the night finds it. */
   readonly judged: Uint8Array;
+  /** The row of the squad each levied man serves in, or -1, and his place in it. */
+  readonly squad: Int16Array;
+  readonly place: Uint8Array;
+  /** 1 while a levied man serves at his squad's post, from the tick he takes it up until his tile of the line no longer serves or he leaves his squad. */
+  readonly atPost: Uint8Array;
 }
 
 function draw(map: TileMap, villagers: Villagers, id: number): number {
@@ -239,6 +245,9 @@ export function createVillagers(): Villagers {
     leave: new Uint8Array(rows),
     weapon: new Uint8Array(rows),
     judged: new Uint8Array(rows),
+    squad: new Int16Array(rows).fill(-1),
+    place: new Uint8Array(rows),
+    atPost: new Uint8Array(rows),
   };
   return villagers;
 }
@@ -394,18 +403,45 @@ function play(sim: Sim, id: number, home: number, thinks: boolean): void {
  * Walks a levied man toward his foe: straight while nothing blocks the way,
  * and once a building or rock blocks it, along a route to the foe's tile,
  * planned on his think tick and planned again there once the foe has left
- * the tile the route ends on. A route walked to its end is dropped.
+ * the tile the route ends on. A route walked to its end is dropped. A posted
+ * man, whose tile of the line is `post`, never steps onto a gate but that
+ * tile: such a step is blocked, and his route keeps off every other gate, so
+ * he walks round one, and stands where no walk round it reaches the foe. A man
+ * at the camp passes -1 and walks through gates.
  */
-function closeIn(sim: Sim, id: number, foeX: number, foeY: number, thinks: boolean): void {
+function closeIn(sim: Sim, id: number, foeX: number, foeY: number, thinks: boolean, post = -1): void {
   const { map, villagers } = sim;
+  const x = villagers.x[id]!;
+  const y = villagers.y[id]!;
   if (villagers.pathLength[id] === 0) {
-    if (stepToward(map, villagers, id, foeX, foeY) || !thinks) return;
+    if ((stepToward(map, villagers, id, foeX, foeY) && offGates(sim, id, post, x, y)) || !thinks) return;
   } else if (!thinks || villagers.workTile[id] === tileAt(map, foeX, foeY)) {
-    if (!walkRoute(sim, id) || atWork(villagers, id)) villagers.pathLength[id] = 0;
+    const walked = walkRoute(sim, id);
+    if (!offGates(sim, id, post, x, y) || !walked || atWork(villagers, id)) villagers.pathLength[id] = 0;
     return;
   }
   villagers.workTile[id] = tileAt(map, foeX, foeY);
-  if (!planPath(sim, id, villagers.workTile[id]!) || !walkRoute(sim, id) || atWork(villagers, id)) villagers.pathLength[id] = 0;
+  if (!(post < 0 ? planPath(sim, id, villagers.workTile[id]!) : planPathOffGates(sim, id, villagers.workTile[id]!, post))) {
+    villagers.pathLength[id] = 0;
+    return;
+  }
+  const walked = walkRoute(sim, id);
+  if (!offGates(sim, id, post, x, y) || !walked || atWork(villagers, id)) villagers.pathLength[id] = 0;
+}
+
+/**
+ * Whether a posted man's move from (x, y) kept off every gate but his tile of
+ * the line, `post`; a move onto another is taken back. Always true for a man
+ * at the camp, whose `post` is -1.
+ */
+function offGates(sim: Sim, id: number, post: number, x: number, y: number): boolean {
+  if (post < 0) return true;
+  const { map, villagers } = sim;
+  const tile = tileAt(map, villagers.x[id]!, villagers.y[id]!);
+  if (sim.segments[tile] !== 1 || tile === post || tile === tileAt(map, x, y)) return true;
+  villagers.x[id] = x;
+  villagers.y[id] = y;
+  return false;
 }
 
 /**
@@ -440,15 +476,15 @@ function atCamp(state: number): boolean {
 /**
  * One tick of a villager at the camp by night. While the camp sleeps it walks
  * straight to its spot and stays there. While the camp is awake and a shambler
- * hunts on its ground, an adult fights it, walking up until its blow reaches,
- * and anyone younger walks away from it to the edge of the camp's disc on the
- * far side of the center.
+ * hunts on its ground, an adult fights it, walking up until its blow reaches
+ * it by `blowReaches`, and anyone younger walks away from it to the edge of
+ * the camp's disc on the far side of the center.
  */
 function keepCamp(sim: Sim, id: number): void {
   const { map, flow, villagers, monsters } = sim;
   const adult = ageAt(villagers, id, sim.tick) >= GROWN_AGE;
-  const reach = villagerBlow(villagers, id).reach;
-  const foe = monsters.campAwake ? campFoe(sim, id, adult ? reach : Infinity) : -1;
+  const blow = villagerBlow(villagers, id);
+  const foe = monsters.campAwake ? campFoe(sim, id, adult ? blow.reach : Infinity) : -1;
   if (foe < 0) {
     villagers.state[id] = VillagerState.Settling;
     villagers.foe[id] = -1;
@@ -459,7 +495,7 @@ function keepCamp(sim: Sim, id: number): void {
   const foeY = monsters.y[foe]!;
   if (adult) {
     villagers.state[id] = VillagerState.Fighting;
-    if ((villagers.x[id]! - foeX) ** 2 + (villagers.y[id]! - foeY) ** 2 > reach * reach) stepToward(map, villagers, id, foeX, foeY);
+    if (!blowReaches(sim, villagers.x[id]!, villagers.y[id]!, foeX, foeY, blow)) stepToward(map, villagers, id, foeX, foeY);
     return;
   }
   villagers.state[id] = VillagerState.Fleeing;
@@ -927,15 +963,17 @@ function serveDawn(sim: Sim, id: number): void {
 
 /**
  * One tick of a levied man, by day and by night alike. He walks to a hut for a
- * spear while he holds that task, then marches along the camp's flow field to
- * the camp center and stands at the camp. There he takes his meal and his
- * night the first tick of the night that finds him there, as a settler who
- * sleeps at the camp, and fights on the levy's ground. One that closed gates
- * shut out waits at the wall until a gate opens, and the dawn judges him as
- * one never judged.
+ * spear while he holds that task, and then serves at the camp, or at his post
+ * while his squad is posted and his tile of the line has a walk to the camp.
+ * By night a posted man not yet judged marches to the camp center first and
+ * is judged there, then goes to his post. The tick his tile stops serving, as
+ * a gate the player closes, he is sent back as `unpostSquad` sends his squad,
+ * so he marches to the camp before he fights there or is judged. One that closed gates shut out
+ * waits at the wall until a gate opens, and the dawn judges him as one never
+ * judged.
  */
 function serve(sim: Sim, id: number, night: boolean, thinks: boolean): void {
-  const { map, flow, villagers } = sim;
+  const { villagers } = sim;
   const { state } = villagers;
   if (villagers.task[id] !== NO_TASK) {
     doTask(sim, id);
@@ -947,38 +985,103 @@ function serve(sim: Sim, id: number, night: boolean, thinks: boolean): void {
     waitAtWall(sim, id);
     return;
   }
-  if (state[id] !== VillagerState.Standing && state[id] !== VillagerState.Fighting) {
-    state[id] = VillagerState.Marching;
-    const centerX = (flow.goal % map.size) + 0.5;
-    const centerY = Math.floor(flow.goal / map.size) + 0.5;
-    if (villagers.x[id] !== centerX || villagers.y[id] !== centerY) {
-      stepHome(sim, id);
-      return;
+  const post = postTileOf(sim, id);
+  if (post < 0) {
+    if (villagers.atPost[id] === 1) {
+      villagers.atPost[id] = 0;
+      villagers.foe[id] = -1;
+      marchBack(sim, id);
     }
+    serveAtCamp(sim, id, night, thinks);
+    return;
+  }
+  villagers.atPost[id] = 1;
+  if (night && villagers.judged[id] === 0) {
+    villagers.pathLength[id] = 0;
+    if (!marchToCenter(sim, id)) return;
+    comeHome(sim, id, CAMP_STORE);
+    if (state[id] === VillagerState.Dead) return;
+  }
+  holdPost(sim, id, post, thinks);
+}
+
+/**
+ * A posted man fights his foe by `squadFoe`, standing while his blow reaches
+ * it and closing in while it does not. With none he walks to his tile of the
+ * line by the settlers' ways, on a route planned on his think tick, and
+ * stands on its center.
+ */
+function holdPost(sim: Sim, id: number, post: number, thinks: boolean): void {
+  const { map, villagers, monsters } = sim;
+  const foe = squadFoe(sim, id);
+  if (foe >= 0) {
+    villagers.state[id] = VillagerState.Fighting;
+    const foeX = monsters.x[foe]!;
+    const foeY = monsters.y[foe]!;
+    if (!blowReaches(sim, villagers.x[id]!, villagers.y[id]!, foeX, foeY, villagerBlow(villagers, id))) closeIn(sim, id, foeX, foeY, thinks, post);
+    return;
+  }
+  const postX = (post % map.size) + 0.5;
+  const postY = (post - (post % map.size)) / map.size + 0.5;
+  if (villagers.workTile[id] !== post) {
+    villagers.workTile[id] = post;
+    villagers.pathLength[id] = 0;
+  }
+  if (villagers.x[id] !== postX || villagers.y[id] !== postY) {
+    villagers.state[id] = VillagerState.Posting;
+    if (villagers.pathLength[id] === 0 && (!thinks || !planPath(sim, id, post))) return;
+    if (!walkRoute(sim, id)) villagers.pathLength[id] = 0;
+    if (villagers.x[id] !== postX || villagers.y[id] !== postY) return;
+  }
+  villagers.state[id] = VillagerState.Standing;
+  villagers.pathLength[id] = 0;
+}
+
+/**
+ * A levied man marches along the camp's flow field to the camp center and
+ * stands at the camp. There he takes his meal and his night the first tick of
+ * the night that finds him there, as a settler who sleeps at the camp, and
+ * fights on the levy's ground.
+ */
+function serveAtCamp(sim: Sim, id: number, night: boolean, thinks: boolean): void {
+  const { state } = sim.villagers;
+  if (state[id] !== VillagerState.Standing && state[id] !== VillagerState.Fighting) {
+    if (!marchToCenter(sim, id)) return;
     state[id] = VillagerState.Standing;
   }
-  if (night && villagers.judged[id] === 0) {
+  if (night && sim.villagers.judged[id] === 0) {
     comeHome(sim, id, CAMP_STORE);
     if (state[id] === VillagerState.Dead) return;
   }
   standGround(sim, id, thinks);
 }
 
+/** One tick of a levied man marching along the camp's flow field to the camp center. Returns whether he stands on the center. */
+function marchToCenter(sim: Sim, id: number): boolean {
+  const { map, flow, villagers } = sim;
+  villagers.state[id] = VillagerState.Marching;
+  const centerX = (flow.goal % map.size) + 0.5;
+  const centerY = Math.floor(flow.goal / map.size) + 0.5;
+  if (villagers.x[id] === centerX && villagers.y[id] === centerY) return true;
+  stepHome(sim, id);
+  return false;
+}
+
 /**
  * A levied man at the camp fights the hunting shambler nearest him within
- * `LEVY_GROUND` tiles of the camp center, walking up until his blow reaches.
- * With none there he walks back to the camp along its flow field, then to his
- * spot. He does not chase a shambler off the ground.
+ * `LEVY_GROUND` tiles of the camp center, walking up until his blow reaches
+ * it by `blowReaches`. With none there he walks back to the camp along its
+ * flow field, then to his spot. He does not chase a shambler off the ground.
  */
 function standGround(sim: Sim, id: number, thinks: boolean): void {
   const { map, flow, villagers, monsters } = sim;
-  const reach = villagerBlow(villagers, id).reach;
-  const foe = campFoe(sim, id, reach, LEVY_GROUND);
+  const blow = villagerBlow(villagers, id);
+  const foe = campFoe(sim, id, blow.reach, LEVY_GROUND);
   if (foe >= 0) {
     villagers.state[id] = VillagerState.Fighting;
     const foeX = monsters.x[foe]!;
     const foeY = monsters.y[foe]!;
-    if ((villagers.x[id]! - foeX) ** 2 + (villagers.y[id]! - foeY) ** 2 > reach * reach) closeIn(sim, id, foeX, foeY, thinks);
+    if (!blowReaches(sim, villagers.x[id]!, villagers.y[id]!, foeX, foeY, blow)) closeIn(sim, id, foeX, foeY, thinks);
     return;
   }
   villagers.pathLength[id] = 0;
@@ -1043,7 +1146,7 @@ export function moveVillagers(sim: Sim, night: boolean): void {
 /**
  * Removes the villager from the map for good, of `cause`, at this tick. It
  * gives its task up, as a cancelled one, and puts down what it carries and its
- * spear, and its leave ends. Its
+ * spear, and its leave ends, which empties its place in its squad. Its
  * row stays, so ids and households hold. Its place at a workplace opens to the
  * nearest villager without a job. When it was its household's last member, the house goes to
  * the next household without one. When it was the last villager, the
@@ -1054,6 +1157,7 @@ export function die(sim: Sim, id: number, cause: Cause): void {
   endTask(sim, id);
   if (villagers.carried[id] !== Good.None) putDownHeld(sim, id);
   if (villagers.weapon[id] !== Good.None && putDown(sim, tileAt(sim.map, villagers.x[id]!, villagers.y[id]!), Good.Spear, 1)) villagers.weapon[id] = Good.None;
+  leaveSquad(sim, id);
   villagers.leave[id] = Leave.None;
   villagers.state[id] = VillagerState.Dead;
   villagers.cause[id] = cause;

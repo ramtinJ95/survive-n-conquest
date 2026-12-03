@@ -4,7 +4,8 @@ import { AnimalKind, AnimalState, MAX_ANIMALS, addAnimal } from './sim/animals';
 import { finishBuilding } from './sim/building';
 import { Building } from './sim/buildings';
 import { FORAGING } from './sim/foraging';
-import { type Sim, applyCommand, createSim, step } from './sim/sim';
+import { NO_STRAYS, type Sim, applyCommand, createSim, step } from './sim/sim';
+import { PostKind, SQUAD_MEN, SquadKind } from './sim/squads';
 import { CAMP_STORE } from './sim/stores';
 import { TASK_KINDS } from './sim/tasks';
 import { at, mapFrom } from './sim/testMaps';
@@ -78,5 +79,25 @@ describe('the frame the worker posts', () => {
     expect(frame.animalStates[deer + 1]).toBe(AnimalState.Gone);
     structuredClone(frame, { transfer });
     expect([frame.animals.length, frame.animalKinds.length, frame.animalStates.length]).toEqual([0, 0, 0]);
+  });
+
+  it("copies each man's squad and the rows of the squad table that hold a squad, with their places and line tiles, and transfers them", () => {
+    const sim = createSim(mapFrom(Array.from({ length: 40 }, () => '.'.repeat(40))), { villagers: 16, monsters: 0, animals: false, strayNight: NO_STRAYS });
+    expect(frameOf(sim).frame.squadKinds.length).toBe(0);
+    applyCommand(sim, { kind: 'ringBell' });
+    const x = sim.camp % sim.map.size;
+    const y = Math.floor(sim.camp / sim.map.size) + 8;
+    expect(applyCommand(sim, { kind: 'postSquad', squad: 1, x, y })).toMatchObject({ ok: true, post: PostKind.Ground });
+    const rows = Math.max(...sim.villagers.squad.subarray(0, sim.villagers.count)) + 1;
+    const { frame, transfer } = frameOf(sim);
+    const posted = structuredClone(frame, { transfer });
+    expect(rows).toBeGreaterThan(1);
+    expect(Array.from(posted.squads)).toEqual(Array.from(sim.villagers.squad.subarray(0, sim.villagers.count)));
+    expect(Array.from(posted.squadKinds)).toEqual(Array(rows).fill(SquadKind.Levy));
+    expect(Array.from(posted.squadNumbers)).toEqual(Array.from({ length: rows }, (_, row) => row + 1));
+    expect(Array.from(posted.squadPosts)).toEqual(Array.from({ length: rows }, (_, row) => (row === 1 ? PostKind.Ground : PostKind.None)));
+    expect(Array.from(posted.squadMen)).toEqual(Array.from(sim.squads.men.subarray(0, rows * SQUAD_MEN)));
+    expect(Array.from(posted.squadTiles.subarray(SQUAD_MEN, 2 * SQUAD_MEN))).toContain(y * sim.map.size + x);
+    expect([frame.squads.length, frame.squadKinds.length, frame.squadMen.length, frame.squadTiles.length]).toEqual([0, 0, 0, 0]);
   });
 });

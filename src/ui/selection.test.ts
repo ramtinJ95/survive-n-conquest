@@ -21,6 +21,7 @@ import { Sex, nameOf } from '../sim/names';
 import { MAX_SITES, SiteState, SiteSwitch, applyOrder, createOrders, setSiteHealth, setSiteSwitch } from '../sim/orders';
 import { refreshRepair } from '../sim/repairing';
 import { NO_STRAYS, type Sim, type StartingSettler, applyCommand, createSim, parseSettlers, populationFor, step } from '../sim/sim';
+import { PostKind } from '../sim/squads';
 import { STOCKING } from '../sim/stocking';
 import { CAMP_STORE, STORES } from '../sim/stores';
 import { SUPPLYING } from '../sim/supplying';
@@ -29,7 +30,7 @@ import { at, mapFrom } from '../sim/testMaps';
 import { die } from '../sim/villagers';
 import { Cause, NO_TASK, VillagerState } from '../sim/villagerState';
 import { Stop } from '../sim/workshops';
-import { type Facts, OLDER_AGE, type Selection, keepSelection, markPlace, readPanel } from './selection';
+import { type Facts, OLDER_AGE, type Selection, clickSelection, keepSelection, lineOf, markPlace, ordinal, postCommand, readPanel } from './selection';
 import { DAYLIGHT_TICKS, MonsterState, SHAMBLER_HEALTH } from '../sim/monsters';
 import { jobCounts } from './stockpiles';
 
@@ -157,6 +158,12 @@ describe("a settler's panel", () => {
         worn: Uint8Array.of(Good.None),
         leaves: Uint8Array.of(0),
         weapons: Uint8Array.of(Good.None),
+        squads: Int16Array.of(-1),
+        squadKinds: new Uint8Array(0),
+        squadNumbers: new Uint16Array(0),
+        squadPosts: new Uint8Array(0),
+        squadMen: new Int32Array(0),
+        squadTiles: new Int32Array(0),
         levyStands: false,
         causes: Uint8Array.of(Cause.None),
         ages: Uint8Array.of(24),
@@ -828,6 +835,12 @@ function siteFacts() {
     worn: new Uint8Array(tasks.length),
     leaves: new Uint8Array(tasks.length),
     weapons: new Uint8Array(tasks.length),
+    squads: new Int16Array(tasks.length).fill(-1),
+    squadKinds: new Uint8Array(0),
+    squadNumbers: new Uint16Array(0),
+    squadPosts: new Uint8Array(0),
+    squadMen: new Int32Array(0),
+    squadTiles: new Int32Array(0),
     levyStands: false,
     causes: new Uint8Array(tasks.length),
     ages: new Uint8Array(tasks.length),
@@ -1537,6 +1550,124 @@ describe('keepSelection', () => {
     const { orders } = siteFacts();
     expect(keepSelection({ kind: 'villager', id: 3 }, orders)).toEqual({ kind: 'villager', id: 3 });
     expect(keepSelection({ kind: 'camp' }, orders)).toEqual({ kind: 'camp' });
+  });
+});
+
+describe("a squad's selection and panel", () => {
+  /** Sixteen settlers on an open map with the bell rung by day, so the levy forms its squads. */
+  function levied(): Sim {
+    const sim = createSim(generateOpen(), { villagers: 16, monsters: 0, animals: false, strayNight: NO_STRAYS });
+    applyCommand(sim, { kind: 'ringBell' });
+    return sim;
+  }
+  const firstMan = (sim: Sim) => sim.squads.men[0]!;
+  const rows = (sim: Sim, selection: Selection) => Object.fromEntries(readPanel(selection, factsOf(sim)).rows.map(({ label, value }) => [label, value]));
+  const menOf = (sim: Sim) => [...sim.squads.men.subarray(0, 6)].filter((id) => id >= 0);
+
+  it("selects a levied man's squad with a click on him, the man with a second click, and the squad again with a third", () => {
+    const sim = levied();
+    const man = firstMan(sim);
+    const { squads } = frameOf(sim).frame;
+    const picked: Selection = { kind: 'villager', id: man };
+    const squad = clickSelection(picked, null, squads);
+    expect(squad).toEqual({ kind: 'squad', squad: 0, id: man });
+    const himself = clickSelection(picked, squad, squads);
+    expect(himself).toEqual(picked);
+    expect(clickSelection(picked, himself, squads)).toEqual(squad);
+    const other = sim.squads.men[1]!;
+    expect(clickSelection({ kind: 'villager', id: other }, squad, squads), 'another man of the same squad picks the squad by him').toEqual({ kind: 'squad', squad: 0, id: other });
+    const woman = [...sim.villagers.squad.subarray(0, sim.villagers.count)].indexOf(-1);
+    expect(clickSelection({ kind: 'villager', id: woman }, squad, squads)).toEqual({ kind: 'villager', id: woman });
+    expect(clickSelection({ kind: 'camp' }, squad, squads)).toEqual({ kind: 'camp' });
+    expect(clickSelection(null, squad, squads)).toBeNull();
+  });
+
+  it('keeps a squad while the man it was picked by serves in it, and rings him', () => {
+    const sim = levied();
+    const man = firstMan(sim);
+    const squad: Selection = { kind: 'squad', squad: 0, id: man };
+    expect(keepSelection(squad, sim.orders, undefined, frameOf(sim).frame.squads)).toBe(squad);
+    expect(markPlace(squad, factsOf(sim))).toEqual(markPlace({ kind: 'villager', id: man }, factsOf(sim)));
+    die(sim, man, Cause.Shambler);
+    expect(keepSelection(squad, sim.orders, undefined, frameOf(sim).frame.squads)).toBeNull();
+    const other: Selection = { kind: 'squad', squad: 0, id: sim.squads.men[1]! };
+    expect(keepSelection(other, sim.orders, undefined, frameOf(sim).frame.squads)).toBe(other);
+    applyCommand(sim, { kind: 'ringBell' });
+    expect(keepSelection(other, sim.orders, undefined, frameOf(sim).frame.squads), 'the dismissed levy has no squads').toBeNull();
+  });
+
+  it('names the squad, counts its men, spears and wounded, says it has no post, and what it does at the camp', () => {
+    const sim = levied();
+    const squad: Selection = { kind: 'squad', squad: 0, id: firstMan(sim) };
+    const panel = readPanel(squad, factsOf(sim));
+    expect(panel).toMatchObject({ kind: 'squad', title: 'Levy, first squad', note: 'Right-click a tile to post it.' });
+    expect(panel.rows.find(({ label }) => label === 'Post')!.buttons).toEqual([]);
+    expect(rows(sim, squad)).toEqual({ Men: '6', Spears: '0 of 6', Wounded: '0', Post: 'None, at the camp', Doing: 'Walking to the camp' });
+    expect(readPanel({ kind: 'squad', squad: 1, id: sim.squads.men[6]! }, factsOf(sim)).title).toBe('Levy, second squad');
+    while (rows(sim, squad).Doing === 'Walking to the camp') step(sim);
+    expect(rows(sim, squad).Doing).toBe('Standing at the camp');
+    const [first, second, third] = menOf(sim);
+    sim.villagers.weapon[first!] = Good.Spear;
+    sim.villagers.health[second!] = 4;
+    die(sim, third!, Cause.Shambler);
+    expect(rows(sim, squad)).toMatchObject({ Men: '5', Spears: '1 of 5', Wounded: '1' });
+    sim.villagers.state[first!] = VillagerState.Fighting;
+    expect(rows(sim, squad).Doing).toBe('Fighting');
+  });
+
+  it('says where a posted squad stands, what it does on its way and at its post, and takes it off with a button', () => {
+    const sim = levied();
+    const man = firstMan(sim);
+    const squad: Selection = { kind: 'squad', squad: 0, id: man };
+    const settlerDoing = () => settler(factsOf(sim), man);
+    const x = sim.camp % sim.map.size;
+    const y = Math.floor(sim.camp / sim.map.size) + 8;
+    expect(lineOf(squad, factsOf(sim)), 'a squad with no post marks no line').toBeNull();
+    expect(applyCommand(sim, { kind: 'postSquad', squad: 0, x, y })).toMatchObject({ ok: true, post: PostKind.Ground, tiles: 6 });
+    expect(Array.from(lineOf(squad, factsOf(sim))!)).toEqual(Array.from(sim.squads.tiles.subarray(0, 6)));
+    expect(lineOf(squad, factsOf(sim))).toContain(y * sim.map.size + x);
+    expect(lineOf({ kind: 'villager', id: man }, factsOf(sim))).toBeNull();
+    step(sim);
+    expect(rows(sim, squad)).toMatchObject({ Post: 'Open ground', Doing: 'Walking to its post' });
+    expect(settlerDoing()).toBe('Levied, walking to his post');
+    const post = readPanel(squad, factsOf(sim)).rows.find(({ label }) => label === 'Post')!;
+    expect(post.buttons).toMatchObject([{ text: 'Take off', name: 'Take the squad off its post', disabled: false }]);
+    let ticks = 0;
+    while (rows(sim, squad).Doing === 'Walking to its post' && ticks++ < 2000) step(sim);
+    expect(rows(sim, squad).Doing).toBe('Holding its post');
+    expect(menOf(sim).map((id) => settler(factsOf(sim), id))).toEqual(Array(6).fill('Levied, holding his post'));
+    sim.villagers.state[menOf(sim)[3]!] = VillagerState.Fighting;
+    expect(rows(sim, squad).Doing).toBe('Fighting');
+
+    const press = post.buttons![0]!.press();
+    expect(press).toEqual({ kind: 'unpostSquad', squad: 0 });
+    expect(applyCommand(sim, press)).toMatchObject({ ok: true, post: PostKind.None });
+    expect(rows(sim, squad)).toMatchObject({ Post: 'None, at the camp', Doing: 'Walking to the camp' });
+    expect(settlerDoing()).toBe('Levied, walking to the camp');
+  });
+
+  it('posts the selected squad at the tile a right-click is on, and gives no order off the map or with no squad selected', () => {
+    const squad: Selection = { kind: 'squad', squad: 3, id: 7 };
+    expect(postCommand(squad, { x: 12, y: 30, onMap: true })).toEqual({ kind: 'postSquad', squad: 3, x: 12, y: 30 });
+    expect(postCommand(squad, { x: 0, y: 30, onMap: false })).toBeNull();
+    expect(postCommand({ kind: 'villager', id: 7 }, { x: 12, y: 30, onMap: true })).toBeNull();
+    expect(postCommand(null, { x: 12, y: 30, onMap: true })).toBeNull();
+  });
+
+  it('names each post', () => {
+    const sim = levied();
+    const squad: Selection = { kind: 'squad', squad: 0, id: firstMan(sim) };
+    const named = [PostKind.Gate, PostKind.Gap, PostKind.Section, PostKind.Ground].map((post) => {
+      sim.squads.post[0] = post;
+      return rows(sim, squad).Post;
+    });
+    expect(named).toEqual(['A gate', 'A gap', 'A section of the palisade', 'Open ground']);
+  });
+
+  it('numbers squads in words to the twelfth and in figures after', () => {
+    expect([1, 2, 3, 11, 12, 13, 21, 22, 23, 24, 101, 111, 112, 113, 122].map(ordinal)).toEqual(
+      ['first', 'second', 'third', 'eleventh', 'twelfth', '13th', '21st', '22nd', '23rd', '24th', '101st', '111th', '112th', '113th', '122nd'],
+    );
   });
 });
 

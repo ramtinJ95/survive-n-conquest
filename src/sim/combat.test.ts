@@ -3,11 +3,12 @@ import { finishBuilding } from './building';
 import { Building } from './buildings';
 import { TICKS_PER_DAY, firstTickOf, seasonAt } from './calendar';
 import { CAMP_RADIUS } from './camp';
-import { BLOWS, CAMP_GROUND, HEAL, SIGHT, VILLAGER_HEALTH, aim, healWounds, onTheHunt, strike } from './combat';
+import { BLOWS, CAMP_GROUND, HEAL, SIGHT, VILLAGER_HEALTH, aim, blowReaches, healWounds, onTheHunt, strike } from './combat';
 import { dawnTick, isDawn } from './daylight';
 import { gridVillagers } from './grid';
 import { generateMap } from './mapgen';
 import { MonsterState, SHAMBLER_HEALTH } from './monsters';
+import { SiteState } from './orders';
 import { Sex } from './names';
 import { SETTLERS, type Population, type Sim, type StartingHousehold, applyCommand, createSim, step } from './sim';
 import { at, mapFrom } from './testMaps';
@@ -120,6 +121,31 @@ describe("a shambler's chase", () => {
     }
     expect(sim.monsters.state[0]).toBe(MonsterState.Attacking);
     expect(struck).toBeGreaterThan(0);
+  });
+
+  it('goes on past the corner of a segment beside a gap, within reach by distance but not by blow, until a blow lands', () => {
+    let gapX = 0;
+    let row = 0;
+    const sim = night([{ members: [man()] }], (sim) => {
+      gapX = sim.flow.goal % sim.map.size;
+      row = Math.floor(sim.flow.goal / sim.map.size) - 3;
+      applyCommand(sim, { kind: 'palisade', x0: gapX - 5, y0: row, x1: gapX - 1, y1: row });
+      for (let slot = 0; slot < sim.orders.sites.used; slot++) {
+        if (sim.orders.sites.kind[slot] === Building.Palisade && sim.orders.sites.state[slot] === SiteState.Site) finishBuilding(sim, slot);
+      }
+    });
+    expect(sim.segments[at(sim.map, gapX - 1, row)]).toBe(1);
+    shamblerAt(sim, gapX + 0.1, row + 0.3);
+    place(sim, 0, gapX - 0.3, row + 1.1);
+    expect(Math.hypot(0.4, 0.8)).toBeLessThanOrEqual(BLOWS.shambler.reach);
+    expect(blowReaches(sim, gapX - 0.3, row + 1.1, gapX + 0.1, row + 0.3, BLOWS.shambler)).toBe(false);
+    let struck = -1;
+    for (let tick = 0; tick < 200 && struck < 0; tick++) {
+      step(sim);
+      if (sim.villagers.health[0]! < VILLAGER_HEALTH || sim.monsters.health[0]! < SHAMBLER_HEALTH) struck = tick;
+    }
+    expect(sim.monsters.target[0]).toBe(0);
+    expect(struck).toBeGreaterThanOrEqual(0);
   });
 });
 

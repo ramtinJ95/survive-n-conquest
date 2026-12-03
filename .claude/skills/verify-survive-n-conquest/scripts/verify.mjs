@@ -3558,9 +3558,10 @@ const PANEL_ROWS = join(ROOT, '.claude/skills/verify-survive-n-conquest/scripts/
  * villagers table's 4,096, one of which at least holds a settler the map started with, so a year has at most 4,095
  * births and 4,096 deaths. A farm's doing names each doing of its two farmers once, so every pair of its words is a
  * candidate. A site's goods read what it needs of each, and its builders the most a site takes, as `panelRows.ts`
- * prints them.
+ * prints them. A squad's title is the name of any squad the levy can form, and its men and its wounded count the most a
+ * squad holds.
  */
-const panelReadings = ({ name, woman, man, mostSettlers, mostBuilders, words, born }) => {
+const panelReadings = ({ name, woman, man, mostSettlers, mostBuilders, words, born, squadTitles, squadMen }) => {
   const settlers = [String(mostSettlers)];
   const couple = `${man} and ${woman}`;
   const household = [`${couple}, 3 children, 12 died`, `${couple}, 1 child, 1 died`, `${couple}, 3 kin, 12 died`];
@@ -3592,6 +3593,7 @@ const panelReadings = ({ name, woman, man, mostSettlers, mostBuilders, words, bo
       },
     },
     site: { rows: { Work: ['100%'], Builders: [String(mostBuilders)] } },
+    squad: { title: squadTitles, rows: { Men: [String(squadMen)], Wounded: [String(squadMen)] } },
   };
   return Object.fromEntries(
     [...new Set([...Object.keys(counted), ...Object.keys(words)])].map((kind) => {
@@ -3626,7 +3628,7 @@ async function measurePanels(page, kinds = null, keep = false) {
     copy.remove();
     return widths.sort((x, y) => y.width - x.width).map(({ name }) => name);
   }, [...listed.women, ...listed.men]);
-  const readings = panelReadings({ name: widest[0], woman: widest.find((name) => listed.women.includes(name)), man: widest.find((name) => listed.men.includes(name)), mostSettlers: listed.mostSettlers, mostBuilders: listed.mostBuilders, words: listed.words, born: listed.born });
+  const readings = panelReadings({ name: widest[0], woman: widest.find((name) => listed.women.includes(name)), man: widest.find((name) => listed.men.includes(name)), mostSettlers: listed.mostSettlers, mostBuilders: listed.mostBuilders, words: listed.words, born: listed.born, squadTitles: listed.squadTitles, squadMen: listed.squadMen });
   const panels = listed.kinds
     .filter(({ kind }) => !kinds || kinds.includes(kind))
     .map(({ kind, title, note, rows, needs }) => {
@@ -3795,13 +3797,15 @@ SCENARIOS.selecting = async (session) => {
   for (const size of [CLIP, { width: 960, height: 600 }, WIDE]) {
     await page.setViewportSize(size);
     await session.settle(page);
-    const [longest] = await measurePanels(page, ['villager']);
+    const [longest, squad] = await measurePanels(page, ['villager', 'squad']);
     const stockpilesBox = (await uiBoxes(page)).stockpiles;
-    session.check(
-      `at ${size.width}x${size.height} the settler panel, with every row at its longest reading, stays clear of the Stockpiles panel and shows every row`,
-      Boolean(stockpilesBox) && longest.box.y >= stockpilesBox.y + stockpilesBox.height && showsEveryRow(longest),
-      `the panel of ${longest.rows} rows would be ${longest.box.width.toFixed(0)}x${longest.box.height.toFixed(0)} from y ${longest.box.y.toFixed(0)}, its rows taking ${longest.holds} px; the Stockpiles panel ends at y ${stockpilesBox ? (stockpilesBox.y + stockpilesBox.height).toFixed(0) : 'missing'}`,
-    );
+    for (const [what, fit] of [['settler', longest], ['squad', squad]]) {
+      session.check(
+        `at ${size.width}x${size.height} the ${what} panel, with every row at its longest reading, stays clear of the Stockpiles panel and shows every row`,
+        Boolean(stockpilesBox) && fit.box.y >= stockpilesBox.y + stockpilesBox.height && showsEveryRow(fit),
+        `the panel of ${fit.rows} rows titled "${fit.chosen.title}" would be ${fit.box.width.toFixed(0)}x${fit.box.height.toFixed(0)} from y ${fit.box.y.toFixed(0)}, its rows taking ${fit.holds} px; the Stockpiles panel ends at y ${stockpilesBox ? (stockpilesBox.y + stockpilesBox.height).toFixed(0) : 'missing'}`,
+      );
+    }
   }
   await page.setViewportSize(CLIP);
   await session.still(page);
@@ -10292,6 +10296,8 @@ const LEVY_STOPS = {
 };
 /** The farmer the exemption keeps at work, the levied man whose panel the scenario follows, and the spearmaker. */
 const LEVY_MEN = { exempt: 'Merek', followed: 'Dorran', spearmaker: 'Ulvar' };
+/** The squad the bell forms of the levied men, which a click on one of them selects before his own panel. */
+const LEVY_SQUAD = 'Levy, first squad';
 const LEVY_WORDS = {
   arming: 'Levied, walking to fetch a spear',
   marching: 'Levied, walking to the camp',
@@ -10577,12 +10583,13 @@ SCENARIOS.levy = async (session) => {
   };
   await session.reach(page, LEVY_STOPS.fetching);
   await session.still(page);
+  const squad = await click(page, settlerAt('fetching', LEVY_MEN.followed));
   const fetching = await click(page, settlerAt('fetching', LEVY_MEN.followed));
   const followedJob = fetching?.rows?.Job;
   session.check(
-    `at ${await at(page)} a click on ${LEVY_MEN.followed} on his way to the hut reads ${LEVY_WORDS.arming}, carrying nothing`,
-    fetching?.title === LEVY_MEN.followed && fetching.rows.Doing === LEVY_WORDS.arming && fetching.rows.Carries === 'Nothing' && person('fetching', LEVY_MEN.followed).arming,
-    `the panel reads "${text(fetching)}"`,
+    `at ${await at(page)} a click on ${LEVY_MEN.followed} on his way to the hut selects his squad, \`${LEVY_SQUAD}\`, and a second opens his own panel: ${LEVY_WORDS.arming}, carrying nothing`,
+    squad?.title === LEVY_SQUAD && fetching?.title === LEVY_MEN.followed && fetching.rows.Doing === LEVY_WORDS.arming && fetching.rows.Carries === 'Nothing' && person('fetching', LEVY_MEN.followed).arming,
+    `the first click's panel reads "${text(squad)}"; the second's "${text(fetching)}"`,
   );
   const armed = await follow('armed', LEVY_WORDS.marching, 'A spear', (man) => man.spear && man.state === 'Marching');
   const armedRows = await stockpiles();
@@ -11910,6 +11917,444 @@ SCENARIOS.gates = async (session) => {
   await away(page);
 
   await session.finishClips(play.context, page, [{ label: 'gates', spans: [[dayFrom, dayTo], [nightFrom, nightTo]], ...GATES_CLIP }]);
+  session.check('no page errors', play.errors.length === 0, play.errors.join(' | ') || 'none');
+};
+
+/**
+ * The `squads` scenario plays `gates`' page, `?seed=7&food=1000` with no house, with `gates`' orders at 08:00 on day 1
+ * and a spearmaker's hut east of the ring, and makes the gate of the segment the first stray strikes, (127, 131). It
+ * turns the camera to look south over the camp. The player rings the bell at the alarm of day 7, closes the gate once
+ * the levy stands at the camp, selects the levy's squad by one of its men, and right-clicks the tile just inside the
+ * gate. The squad walks there and stands in a line, and the man behind the gate kills the stray with his spear across
+ * it before it falls. On day 8 the player posts the squad at a section of
+ * the palisade, at a corner of the ring, at a gap the Remove button opens, and on open ground beyond it.
+ * `scripts/squads.ts` plays the same game in `src/sim` and gives every reading the scenario checks, the squads as the
+ * worker's frame carries them, and the pixel where the game's picker takes each unit or segment a stop clicks.
+ */
+const SQUADS_SIM = join(ROOT, '.claude/skills/verify-survive-n-conquest/scripts/squads.ts');
+/** The segment the first stray strikes on `gates`' page, made the gate here, and the tile just inside it. */
+const SQUAD_GATE = [127, 131];
+const INSIDE_GATE = [127, 130];
+/**
+ * The spearmaker's hut east of the ring, where it hides no line from `SQUAD_VIEW`. Inside the ring a hut beside the
+ * palisade takes the segments next to it, and one clear of it stands before the gate's line from this camera.
+ */
+const SQUAD_HUT = [136, 127];
+const SQUADS_ORDERS = [...GATES_ORDERS.slice(0, 3), { spearmaker: SQUAD_HUT }, ...GATES_ORDERS.slice(3)];
+/** The squad's men in the order they join it. The first holds the tile behind the gate. */
+const SQUAD_MEN = ['Merek', 'Ulvar', 'Jorrin', 'Dorran'];
+const [GATE_MAN] = SQUAD_MEN;
+/** The man the scenario clicks at night: at the camp, on his walk, and on his tile, where the camp's box hides the two men behind the gate from the picker. */
+const SQUAD_MAN = 'Ulvar';
+/**
+ * The view that looks south over the camp at the gate, with the ring below the readiness reading and right of the
+ * selection panel. From the south the gate's stakes and its box, which reaches 3 m over it, hide the tiles just inside
+ * it, so the squares of the line and the men on it. The page reaches it from `PALISADE_VIEW` with a wheel, a right drag,
+ * and the pan from `RING_VIEW`'s look-at point to this one's, which `squadPan` finds with `aim.ts`.
+ */
+const SQUAD_VIEW = { wheel: -1000, turn: { x: 660, y: 0 }, pan: { x: 17, y: 54 } };
+/**
+ * The segment of the south side the player takes down to open a gap. `SQUAD_VIEW` looks south, so the stakes of the
+ * north side hide the tiles just inside it, and those of the west and east sides hide each other from the picker.
+ */
+const GAP_SEGMENT = [125, 131];
+const SQUAD_LINES = {
+  section: { tile: [124, 127], status: 'Posted at a section of the palisade.', post: 'A section of the palisade' },
+  corner: { tile: [130, 130], status: 'Posted at a section of the palisade.', post: 'A section of the palisade' },
+  gap: { tile: [125, 130], status: 'Posted at the gap.', post: 'A gap' },
+  ground: { tile: [120, 128], status: 'Posted on open ground.', post: 'Open ground' },
+};
+const SQUADS_STOPS = {
+  built: { day: 4, time: '16:00', gate: SQUAD_GATE, palisade: [...LAST_TILE, ...LAST_TILE], pick: [SQUAD_GATE] },
+  ringed: { day: 4, time: '20:30' },
+  alarm: { day: 7, time: '20:56', bell: true },
+  armed: { day: 7, time: '22:50', close: SQUAD_GATE, pick: [SQUAD_GATE, ...SQUAD_MEN] },
+  posting: { day: 7, time: '22:55', post: INSIDE_GATE, pick: SQUAD_MEN },
+  walking: { day: 7, time: '23:04', pick: SQUAD_MEN },
+  holding: { day: 7, time: '23:20', pick: SQUAD_MEN },
+  night: { day: 8, time: '00:55' },
+  struck: { day: 8, time: '01:20', pick: ['stray'] },
+  killed: { day: 8, time: '01:45', pick: [SQUAD_GATE] },
+  toSection: { day: 8, time: '06:00', post: SQUAD_LINES.section.tile, pick: SQUAD_MEN },
+  atSection: { day: 8, time: '06:30', post: SQUAD_LINES.corner.tile, pick: SQUAD_MEN },
+  atCorner: { day: 8, time: '07:00', remove: GAP_SEGMENT, post: SQUAD_LINES.gap.tile, pick: [GAP_SEGMENT, ...SQUAD_MEN] },
+  atGap: { day: 8, time: '07:30', post: SQUAD_LINES.ground.tile, pick: SQUAD_MEN },
+  atGround: { day: 8, time: '08:30' },
+};
+/** The squad's panel before and after a post, and its words while its men walk to their line and once they stand on it. */
+const SQUAD_PANEL = { title: 'Levy, first squad', note: 'Right-click a tile to post it.', takeOff: 'Take the squad off its post', walking: 'Walking to its post', holding: 'Holding its post' };
+/** Half the side of the box round a line tile's center whose pixels in the selection's accent a check counts: the tile's square lies about 9 pixels out at `SQUAD_VIEW`. */
+const LINE_BOX = 14;
+/** The clip keeps the clock, the selection panel, and the ring with the land south of it. */
+const SQUADS_CLIP = { crop: { x: 0, y: 0, width: 800, height: 500 }, decimate: true, width: 560, colors: 48, frames: 70 };
+
+/** The pixels of the left drag that moves the look-at point from `RING_VIEW`'s to `SQUAD_VIEW`'s, at `SQUAD_VIEW`'s wheel and turn: the difference of the pans `aim.ts` finds for the two. */
+function squadPan() {
+  const panTo = (target) => {
+    const result = spawnSync('bun', [SOW_AIM, '7', JSON.stringify({ wheel: SQUAD_VIEW.wheel, turn: SQUAD_VIEW.turn, target }), '[]'], { cwd: ROOT, encoding: 'utf8' });
+    const pan = /^pan (\{[^}]*\})/m.exec(result.stdout ?? '');
+    if (result.status !== 0 || !pan) fail(`aim.ts failed: ${result.stderr}`);
+    return JSON.parse(pan[1]);
+  };
+  const ring = panTo(RING_VIEW.target);
+  return { x: SQUAD_VIEW.pan.x - ring.x, y: SQUAD_VIEW.pan.y - ring.y };
+}
+
+SCENARIOS.squads = async (session) => {
+  const { text, click, reads } = selectionDriver(session);
+  const { said } = siteDriver(session);
+  const run = spawnSync('bun', [SQUADS_SIM, String(PALISADE_FOOD), JSON.stringify(SQUADS_ORDERS), JSON.stringify(Object.values(SQUADS_STOPS)), JSON.stringify(SQUAD_VIEW)], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (run.status !== 0) fail(`squads.ts failed: ${run.stderr}`);
+  const sim = JSON.parse(run.stdout.split('\n')[0]);
+  const at = Object.fromEntries(Object.keys(SQUADS_STOPS).map((name, index) => [name, sim.stops[index]]));
+  const [chopNear, chopFar, pile, hut, ...lines] = sim.given;
+  const [stray] = sim.strays;
+  const squadOf = (stop) => stop.squads[0];
+  const placesOf = (stop) => squadOf(stop)?.places ?? [];
+  const lineOf = (stop) => placesOf(stop).filter(({ tile }) => tile).map(({ tile }) => tile);
+  const holds = (stop) => placesOf(stop).length > 0 && placesOf(stop).every(({ tile, on }) => tile && on);
+  const describeLine = (stop) => placesOf(stop).map(({ man, tile, on }) => `${man} ${tile ? `(${tile})` : 'no tile'}${on ? ' on it' : ''}`).join(', ');
+  const person = (stop, name) => stop.settlers.find((settler) => settler.name === name);
+  const aimOf = (stop, target) => stop.aims[String(target)];
+  const merekBlows = stray?.blows?.[GATE_MAN] ?? [];
+  const gateTile = () => at.posting.acts.post.squads[0].places.find(({ man }) => man === GATE_MAN)?.tile;
+
+  session.check(
+    `in src/sim the orders lay ${GATES_ORDERS.length - 3} lines of the ring, the hut on (${SQUAD_HUT}) stands with ${sim.hut?.workers?.join(', ')} its spearmaker, and holds ${at.alarm.spears} spears at the alarm`,
+    lines.length === 4 && hut.outcome.ok && sim.hut?.workers?.length === 1 && at.alarm.spears >= 4,
+    `the hut stands at ${sim.hut?.minute}, its spearmaker ${sim.hut?.workers?.join(', ')}; ${sim.spearsMade.length} spears made by ${sim.spearsMade.at(-1)?.minute}`,
+  );
+  session.check(
+    `in src/sim the segment (${SQUAD_GATE}) is a gate at ${at.built.minute}, the drag across (${LAST_TILE}) closes the ring, ${at.ringed.standing} segments stand at ${at.ringed.minute}, and the gate the player closes at ${at.armed.minute} is closed at ${at.posting.minute}`,
+    at.built.acts.gate?.state === 'Open' && at.built.acts.palisade?.tiles === 1 && at.ringed.standing === 32 && at.armed.acts.close?.state === 'Closing' && at.posting.gate?.state === 'Closed',
+    `gate ${JSON.stringify(at.built.acts.gate)}; drag ${JSON.stringify(at.built.acts.palisade)}; ${at.ringed.standing} segments; at ${at.armed.minute} the close leaves it ${at.armed.acts.close?.state}, at ${at.posting.minute} ${at.posting.gate?.state}`,
+  );
+  const bell = sim.bells[0];
+  session.check(
+    `in src/sim the stray of day 7 is out at 19:12, the alarm sounds from the south west at ${stray?.alarm?.minute}, and the bell at ${at.alarm.minute} calls ${bell?.men} men into one squad, the levy's first`,
+    stray?.out.minute === 'day 7 19:12' && stray.alarm?.side === 'south west' && bell?.men === 4 && bell.squads.length === 1 && bell.squads[0].number === 1 && bell.squads[0].places.length === 4,
+    `out on (${stray?.tile}) at ${stray?.out.minute}, alarm ${JSON.stringify(stray?.alarm)}; ${JSON.stringify(bell?.squads)}`,
+  );
+  session.check(
+    `in src/sim every man of the squad holds a spear and stands at the camp at ${at.armed.minute}, and the post at (${INSIDE_GATE}) lays a line of ${lineOf(at.walking).length} tiles inside the gate, ${GATE_MAN}'s just behind it`,
+    placesOf(at.armed).map(({ man }) => man).join() === SQUAD_MEN.join() && placesOf(at.armed).every(({ man }) => person(at.armed, man)?.spear && person(at.armed, man)?.state === 'Standing') && at.posting.acts.post?.post === 1 && lineOf(at.walking).length === 4 && lineOf(at.walking).every(([, y]) => y === INSIDE_GATE[1]) && gateTile()?.join() === INSIDE_GATE.join(),
+    `${describeLine(at.walking)}; spears ${placesOf(at.armed).map(({ man }) => `${man} ${person(at.armed, man)?.spear}`).join(', ')}`,
+  );
+  session.check(
+    `in src/sim the stray strikes the gate from ${stray?.breaking?.minute}, ${GATE_MAN}'s spear reaches it across the gate from his tile, and it dies at night ${stray?.gone ? stray.gone.tick - stray.breaking.tick : '?'} ticks after its first blow, with the gate standing at ${at.killed.gate?.health} of 40`,
+    stray?.breaking?.segment.join() === SQUAD_GATE.join() && !stray.fell && stray.gone?.atNight && stray.gone.health === 0 && merekBlows.length > 0 && merekBlows.every(({ x, y }) => Math.floor(x) === INSIDE_GATE[0] && Math.floor(y) === INSIDE_GATE[1]) &&
+      at.killed.gate?.state === 'Closed' && at.killed.gate.health < 40 && sim.deaths.length === 0 && sim.fallen === 0,
+    `breaks (${stray?.breaking?.segment}) from ${stray?.breaking?.minute}; ${GATE_MAN} strikes ${merekBlows.length} times, ${merekBlows.map(({ minute }) => minute.slice(-5)).join(', ')}; gone ${JSON.stringify(stray?.gone)}; strikers ${Object.keys(stray?.blows ?? {}).join(', ')}; deaths ${sim.deaths.length}, segments fallen ${sim.fallen}`,
+  );
+
+  const counted = async (page) => {
+    const text = (await page.getByRole('status', { name: 'Stockpiles' }).textContent()) ?? '';
+    return { segments: Number(/Palisade segments(\d+)/.exec(text)?.[1] ?? NaN), gates: Number(/Gates(\d+)/.exec(text)?.[1] ?? 0), spears: Number(/Spears in huts(\d+)/.exec(text)?.[1] ?? NaN) };
+  };
+  const heard = new Map();
+  const keepNews = async (page) => {
+    const log = page.getByRole('log', { name: 'Settlement news' });
+    const news = (await log.count()) > 0 ? await log.locator('p').allTextContents() : [];
+    for (const line of news) if (!heard.has(line)) heard.set(line, clockText(await session.gameMinutes(page)));
+  };
+  const reachStop = async (page, name, options) => {
+    await session.reach(page, SQUADS_STOPS[name], options);
+    await session.still(page);
+    await keepNews(page);
+  };
+  const away = async (page) => {
+    await page.keyboard.press('Escape');
+    await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
+    await session.still(page);
+  };
+  const press = async (page, name) => {
+    const button = page.getByRole('button', { name });
+    const shown = await button.isVisible();
+    if (shown) await button.click();
+    await session.settle(page);
+    return shown;
+  };
+  /** Reads the panel until it shows `wanted` in its row, or 10 s pass: a press answers with the worker's next frame. */
+  const panelAfter = async (page, row, wanted) => {
+    const deadline = Date.now() + 10_000;
+    let read = await reads(page);
+    while (read?.rows[row] !== wanted && Date.now() < deadline) {
+      await page.waitForTimeout(100);
+      read = await reads(page);
+    }
+    return read;
+  };
+  const buttons = async (page) => (await page.getByRole('region', { name: 'Selection' }).getByRole('button').evaluateAll((nodes) => nodes.filter((node) => !node.closest('[hidden]')).map((node) => node.getAttribute('aria-label') ?? node.textContent.trim())));
+  const squadReads = (read, rows) => read?.title === SQUAD_PANEL.title && read.note === SQUAD_PANEL.note && Object.entries(rows).every(([row, value]) => read.rows[row] === value);
+  const postAt = async (page, tile) => {
+    const [spot] = aimSeven(SQUAD_VIEW, [tile], true);
+    await page.mouse.click(spot.x, spot.y, { button: 'right' });
+    await session.still(page);
+  };
+  /** Counts the pixels in the selection's accent round the center of each tile, from one paused screenshot. */
+  const accentOn = (png, tiles) => {
+    const pixels = ffmpeg(['-i', png, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+    return aimSeven(SQUAD_VIEW, tiles).map(({ x, y }) => {
+      let count = 0;
+      for (let dy = -LINE_BOX; dy <= LINE_BOX; dy++) {
+        for (let dx = -LINE_BOX; dx <= LINE_BOX; dx++) {
+          const i = ((y + dy) * CLIP.width + x + dx) * 3;
+          if (MARK_ACCENT([pixels[i], pixels[i + 1], pixels[i + 2]])) count++;
+        }
+      }
+      return count;
+    });
+  };
+  /** A click on the first of the squad's men the picker takes at the stop, and the man, or nothing when it takes none. */
+  const clickMan = async (stop, man = SQUAD_MEN.find((name) => aimOf(stop, name))) => (man && aimOf(stop, man) ? { man, read: await click(page, aimOf(stop, man)) } : { man, read: null });
+  /** Selects the squad by a click on one of its men, and a second when the first opened his own panel, as it does once the squad was picked by him. */
+  const selectSquad = async (stop) => {
+    let { man, read } = await clickMan(stop);
+    if (man && read?.title === man) read = (await clickMan(stop, man)).read;
+    return { man, read };
+  };
+  /** Screenshots the line with its squad selected and again with nothing selected, and checks the gold square on each of its tiles. */
+  const lineMarks = async (page, stop, label, where) => {
+    const tiles = lineOf(stop);
+    const marked = accentOn(await session.screenshot(page, label), tiles);
+    await away(page);
+    const bare = accentOn(await session.screenshot(page, `${label}-unselected`), tiles);
+    session.check(
+      `${where} a gold square marks each of the ${tiles.length} tiles of the line while the squad is selected, and none once it is not`,
+      tiles.length === 4 && marked.every((count) => count > 0) && bare.every((count) => count === 0),
+      tiles.map((tile, index) => `(${tile}) ${marked[index]} then ${bare[index]}`).join('; '),
+    );
+  };
+  /** Reads the squad's panel at a stop where its men stand on their line, against the line src/sim lays and the frame carries. */
+  const lineHeld = async (page, stop, post, where) => {
+    const read = await reads(page);
+    session.check(
+      `${where} the squad's panel reads Post \`${post}\` and Doing \`${SQUAD_PANEL.holding}\`, and in src/sim each man stands on his tile of the frame's \`squadTiles\``,
+      squadReads(read, { Men: '4', Post: post, Doing: SQUAD_PANEL.holding }) && holds(stop) && (await buttons(page)).includes(SQUAD_PANEL.takeOff),
+      `${text(read)}; src/sim: ${describeLine(stop)}`,
+    );
+  };
+
+  const play = await session.open(CLIP, { record: true, search: PALISADE_SEARCH, clock: 'paused' });
+  const { page } = play;
+  await takeForageView(session, page, PALISADE_VIEW);
+  const aim = (tiles) => aimSeven(PALISADE_VIEW, tiles, true);
+  const given = [];
+  for (const [index, { order }] of [chopNear, chopFar].entries()) {
+    const [from, to] = aim([order.chop.slice(0, 2), order.chop.slice(2)]);
+    if (index === 0) await page.keyboard.press('KeyC');
+    await session.drag(page, from, to);
+    given.push([await said(page, `${sim.given[index].outcome.tiles} trees marked for felling.`), `${sim.given[index].outcome.tiles} trees marked for felling.`]);
+  }
+  await page.keyboard.press('Escape');
+  {
+    const [from, to] = aim([pile.order.stockpile.slice(0, 2), pile.order.stockpile.slice(2)]);
+    await page.keyboard.press('KeyP');
+    await session.drag(page, from, to);
+    given.push([await said(page, `${pile.outcome.tiles} tiles join the stockpile zone.`), `${pile.outcome.tiles} tiles join the stockpile zone.`]);
+    await page.keyboard.press('Escape');
+  }
+  {
+    const [spot] = aim([SQUAD_HUT]);
+    await page.keyboard.press('KeyJ');
+    await page.mouse.move(spot.x, spot.y, { steps: 3 });
+    await page.mouse.down();
+    await page.mouse.up();
+    given.push([await said(page, "Spearmaker's hut site placed."), "Spearmaker's hut site placed."]);
+    await page.keyboard.press('Escape');
+  }
+  await page.keyboard.press('KeyN');
+  for (const { order, outcome } of lines) {
+    const [x0, y0, x1, y1] = order.palisade;
+    const [from, to] = aim([[x0, y0], [x1, y1]]);
+    await session.drag(page, from, to);
+    const done = `${segmentWords(outcome.tiles)} placed.${tookNoneWords(outcome.refused, true)}`;
+    given.push([await said(page, done), done]);
+  }
+  session.check(
+    "at 08:00 on day 1 two Chop drags, a Stockpile drag, the spearmaker's hut and four Palisade drags round the camp give the orders src/sim gives, as their status lines say",
+    given.length === 8 && given.every(([line, wanted]) => line === wanted),
+    given.map(([line, wanted]) => `"${line}"${line === wanted ? '' : `, wanted "${wanted}"`}`).join('; '),
+  );
+  await away(page);
+  await page.mouse.move(CLIP.width / 2, CLIP.height / 2);
+  await page.mouse.wheel(0, SQUAD_VIEW.wheel - PALISADE_VIEW.wheel);
+  await away(page);
+  for (const [move, button] of [[SQUAD_VIEW.turn, 'right'], [squadPan(), 'left']]) {
+    const from = { x: (CLIP.width - move.x) / 2, y: (CLIP.height - move.y) / 2 };
+    await session.drag(page, from, { x: from.x + move.x, y: from.y + move.y }, button);
+    await away(page);
+  }
+
+  await reachStop(page, 'built');
+  const segment = await click(page, aimOf(at.built, SQUAD_GATE));
+  const made = segment?.title === 'Palisade' && (await press(page, 'Make a gate')) && (await panelAfter(page, 'Gate', 'Yes'));
+  await away(page);
+  const [l0] = aimSeven(SQUAD_VIEW, [LAST_TILE], true);
+  await page.keyboard.press('KeyN');
+  await page.mouse.move(l0.x, l0.y, { steps: 3 });
+  await page.mouse.down();
+  await page.mouse.move(l0.x + 1, l0.y, { steps: 2 });
+  await page.mouse.up();
+  const closedRing = await said(page, '1 palisade segment placed.');
+  await away(page);
+  session.check(
+    `at ${at.built.minute} the Make button makes the segment (${SQUAD_GATE}) the stray goes for a gate, and a drag across (${LAST_TILE}) closes the ring`,
+    made?.rows?.Gate === 'Yes' && made.rows.Doors === 'Open' && closedRing === '1 palisade segment placed.',
+    `${text(made || segment)}; "${closedRing}"`,
+  );
+  await reachStop(page, 'ringed');
+  {
+    const now = await counted(page);
+    session.check(`at ${at.ringed.minute} the Stockpiles panel counts the ${at.ringed.standing} segments of the closed ring and 1 gate`, now.segments === at.ringed.standing && now.gates === 1, `Palisade segments ${now.segments}, Gates ${now.gates}`);
+  }
+
+  await reachStop(page, 'alarm');
+  const alarm = `Day 7, ${stray.alarm.minute.slice(-5)}. A shambler comes from the ${stray.alarm.side}.`;
+  const spears = (await counted(page)).spears;
+  session.check(
+    `at ${at.alarm.minute} the news says that a shambler comes from the ${stray.alarm.side}, and the Stockpiles panel counts the ${at.alarm.spears} spears in the hut`,
+    heard.has(alarm) && spears === at.alarm.spears,
+    `${[...heard.keys()].join(' | ') || 'no lines'}; wanted ${alarm}; Spears in huts ${spears}`,
+  );
+  await page.keyboard.press('KeyV');
+  await page.getByRole('button', { name: 'Dismiss the levy', exact: true }).waitFor({ timeout: 15_000 }).catch(() => {});
+  await session.still(page);
+  await keepNews(page);
+  const called = `The bell rang, ${bell.men} men called to the camp.`;
+  session.check(`V rings the bell: the news reads "${called}"`, [...heard.keys()].some((line) => line.endsWith(` ${called}`)), [...heard.keys()].join(' | ') || 'no lines');
+
+  await reachStop(page, 'armed');
+  {
+    const gate = await click(page, aimOf(at.armed, SQUAD_GATE));
+    const closing = gate?.title === 'Palisade' && (await press(page, 'Close the gate')) && (await panelAfter(page, 'Doors', 'Closing'));
+    await away(page);
+    session.check(
+      `at ${at.armed.minute}, with the levy back at the camp with its spears, the player closes the gate: Doors \`Closing\``,
+      closing?.rows?.Doors === 'Closing',
+      text(closing || gate),
+    );
+  }
+  const squad = await click(page, aimOf(at.armed, SQUAD_MAN));
+  const beforeButtons = await buttons(page);
+  await session.screenshot(page, 'squads-1-squad-panel');
+  session.check(
+    `at ${at.armed.minute} a click on ${SQUAD_MAN}, a levied man, selects his squad: its panel reads \`${SQUAD_PANEL.title}\`, 4 men, 4 of 4 spears, none wounded, no post, standing at the camp, with no \`Take off\` button`,
+    squadReads(squad, { Men: '4', Spears: '4 of 4', Wounded: '0', Post: 'None, at the camp', Doing: 'Standing at the camp' }) && !beforeButtons.includes(SQUAD_PANEL.takeOff),
+    `${text(squad)}; buttons ${beforeButtons.join(', ') || 'none'}`,
+  );
+  const man = await click(page, aimOf(at.armed, SQUAD_MAN));
+  session.check(
+    `a second click on ${SQUAD_MAN} opens his own panel: levied, standing at the camp, carrying a spear`,
+    settlerPanel(man) && man.title === SQUAD_MAN && man.rows.Doing === 'Levied, standing at the camp' && man.rows.Carries === 'A spear',
+    text(man),
+  );
+  const again = await click(page, aimOf(at.armed, SQUAD_MAN));
+  await reachStop(page, 'posting');
+  const clipFrom = play.since();
+  await postAt(page, INSIDE_GATE);
+  const postedLine = await said(page, 'Posted at the gate.');
+  const posted = await panelAfter(page, 'Post', 'A gate');
+  const postedButtons = await buttons(page);
+  await session.screenshot(page, 'squads-2-posted-at-the-gate');
+  session.check(
+    `a third click selects the squad again, and at ${at.posting.minute}, with the gate closed, a right-click on (${INSIDE_GATE}), just inside it, posts the squad there: the status line reads "Posted at the gate.", and its panel Post \`A gate\` with \`Take off\` and \`${SQUAD_PANEL.walking}\``,
+    squadReads(again, {}) && postedLine === 'Posted at the gate.' && squadReads(posted, { Post: 'A gate', Doing: SQUAD_PANEL.walking }) && postedButtons.includes(SQUAD_PANEL.takeOff),
+    `"${postedLine}"; ${text(posted)}; buttons ${postedButtons.join(', ')}`,
+  );
+
+  await reachStop(page, 'walking', { speed: '1' });
+  const walking = await click(page, aimOf(at.walking, SQUAD_MAN));
+  await session.screenshot(page, 'squads-3-man-panel');
+  session.check(
+    `at ${at.walking.minute} a click on ${SQUAD_MAN} with his squad selected opens his panel: \`Levied, walking to his post\``,
+    settlerPanel(walking) && walking.title === SQUAD_MAN && walking.rows.Doing === 'Levied, walking to his post' && person(at.walking, SQUAD_MAN)?.state === 'Posting',
+    `${text(walking)}; src/sim ${person(at.walking, SQUAD_MAN)?.state}`,
+  );
+  await click(page, aimOf(at.walking, SQUAD_MAN));
+  await reachStop(page, 'holding', { speed: '1' });
+  const clipWalked = play.since();
+  await lineHeld(page, at.holding, 'A gate', `at ${at.holding.minute}`);
+  const ownTile = placesOf(at.holding).find(({ man }) => man === SQUAD_MAN)?.tile;
+  const holding = await click(page, aimOf(at.holding, SQUAD_MAN));
+  session.check(
+    `at ${at.holding.minute} ${SQUAD_MAN}'s panel reads \`Levied, holding his post\`, on his tile (${ownTile}) of the line, and ${GATE_MAN} stands on (${INSIDE_GATE}) behind the gate`,
+    settlerPanel(holding) && holding.title === SQUAD_MAN && holding.rows.Doing === 'Levied, holding his post' && person(at.holding, SQUAD_MAN)?.tile.join() === ownTile?.join() && person(at.holding, GATE_MAN)?.tile.join() === INSIDE_GATE.join(),
+    `${text(holding)}; src/sim ${SQUAD_MAN} on (${person(at.holding, SQUAD_MAN)?.tile}), ${GATE_MAN} on (${person(at.holding, GATE_MAN)?.tile})`,
+  );
+  await session.screenshot(page, 'squads-4-man-holding');
+  await click(page, aimOf(at.holding, SQUAD_MAN));
+  await lineMarks(page, at.holding, 'squads-5-line-at-the-gate', `at ${at.holding.minute}, at night,`);
+
+  await reachStop(page, 'night');
+  const strikeFrom = play.since();
+  await reachStop(page, 'struck', { speed: '1' });
+  const striking = await click(page, aimOf(at.struck, 'stray'));
+  await session.screenshot(page, 'squads-6-strikes-the-gate');
+  session.check(
+    `at ${at.struck.minute} the stray strikes the closed gate, its panel reads \`Breaking the palisade\`, and ${GATE_MAN} holds his tile behind it`,
+    striking?.title === 'Shambler' && striking.rows.Doing === 'Breaking the palisade' && at.struck.strays[0]?.state === 'Breaking' && person(at.struck, GATE_MAN)?.tile.join() === INSIDE_GATE.join(),
+    `${text(striking)}; src/sim: ${JSON.stringify(at.struck.strays)}; ${GATE_MAN} on (${person(at.struck, GATE_MAN)?.tile})`,
+  );
+  await reachStop(page, 'killed', { speed: '1' });
+  const strikeTo = play.since();
+  {
+    const closed = await reads(page);
+    const now = await counted(page);
+    const fell = [...heard.keys()].filter((line) => / A palisade segment fell\.$| killed by a shambler\.$/.test(line));
+    const gate = await click(page, aimOf(at.killed, SQUAD_GATE));
+    await session.screenshot(page, 'squads-7-gate-stands');
+    session.check(
+      `at ${at.killed.minute} the stray is dead before the gate falls: its panel closed, no news of a fallen segment or a death, ${now.segments} segments, and the gate's panel reads it standing and closed at ${at.killed.gate.health} of 40`,
+      closed === null && at.killed.strays.length === 0 && fell.length === 0 && now.segments === 32 && gate?.title === 'Palisade' && gate.rows.Gate === 'Yes' && gate.rows.Doors === 'Closed' && gate.rows.Health === `${at.killed.gate.health} of 40`,
+      `panel ${text(closed)}; news ${[...heard.keys()].join(' | ')}; Palisade segments ${now.segments}; ${text(gate)}`,
+    );
+  }
+  await away(page);
+
+  /** Selects the squad by its man, right-clicks the line's tile, and waits for the status line and the walk. */
+  const postLine = async (stop, { tile, status }) => {
+    const { man, read } = await selectSquad(stop);
+    await postAt(page, tile);
+    const line = await said(page, status);
+    const after = await panelAfter(page, 'Doing', SQUAD_PANEL.walking);
+    return { man, selected: squadReads(read, {}), line, after };
+  };
+  await reachStop(page, 'toSection');
+  const toSection = await postLine(at.toSection, SQUAD_LINES.section);
+  await reachStop(page, 'atSection');
+  await lineHeld(page, at.atSection, SQUAD_LINES.section.post, `at ${at.atSection.minute}, at a section of the west side,`);
+  await lineMarks(page, at.atSection, 'squads-8-line-at-a-section', `at ${at.atSection.minute}`);
+  const toCorner = await postLine(at.atSection, SQUAD_LINES.corner);
+  await reachStop(page, 'atCorner');
+  await lineHeld(page, at.atCorner, SQUAD_LINES.corner.post, `at ${at.atCorner.minute}, at the ring's south east corner,`);
+  await lineMarks(page, at.atCorner, 'squads-9-line-at-a-corner', `at ${at.atCorner.minute}`);
+  const gapSegment = await click(page, aimOf(at.atCorner, GAP_SEGMENT));
+  const removed = gapSegment?.title === 'Palisade' && (await press(page, 'Remove the segment'));
+  await away(page);
+  const toGap = await postLine(at.atCorner, SQUAD_LINES.gap);
+  await reachStop(page, 'atGap');
+  await lineHeld(page, at.atGap, SQUAD_LINES.gap.post, `at ${at.atGap.minute}, at the gap,`);
+  await lineMarks(page, at.atGap, 'squads-10-line-at-a-gap', `at ${at.atGap.minute}`);
+  const toGround = await postLine(at.atGap, SQUAD_LINES.ground);
+  await reachStop(page, 'atGround');
+  await lineHeld(page, at.atGround, SQUAD_LINES.ground.post, `at ${at.atGround.minute}, on open ground west of the ring,`);
+  await lineMarks(page, at.atGround, 'squads-11-line-on-open-ground', `at ${at.atGround.minute}`);
+  const corner = lineOf(at.atCorner);
+  session.check(
+    'on day 8 a click on one of its men selects the squad, each right-click posts it as its status line says, and src/sim lays the lines: along the west side, round the south east corner, through the gap the Remove button opens, and across the way west on open ground outside the ring',
+    [toSection, toCorner, toGap, toGround].every(({ selected, after }) => selected && after?.rows?.Doing === SQUAD_PANEL.walking) &&
+      [[toSection, 'section'], [toCorner, 'corner'], [toGap, 'gap'], [toGround, 'ground']].every(([{ line }, name]) => line === SQUAD_LINES[name].status) &&
+      lineOf(at.atSection).every(([x]) => x === 124) && corner.some(([x, y]) => x === 130 && y < 130) && corner.some(([x, y]) => y === 130 && x < 130) && removed &&
+      lineOf(at.atGap).some((tile) => tile.join() === GAP_SEGMENT.join()) && lineOf(at.atGround).every(([x]) => x === SQUAD_LINES.ground.tile[0]),
+    [['section', toSection, at.atSection], ['corner', toCorner, at.atCorner], ['gap', toGap, at.atGap], ['ground', toGround, at.atGround]].map(([name, { man, line, after }, stop]) => `${name}: by ${man}, "${line}", ${after?.rows?.Doing}; ${describeLine(stop)}`).join(' | ') + `; removed (${GAP_SEGMENT}) ${removed}`,
+  );
+
+  await session.finishClips(play.context, page, [{ label: 'squads', spans: [[clipFrom, clipWalked], [strikeFrom, strikeTo]], ...SQUADS_CLIP }]);
   session.check('no page errors', play.errors.length === 0, play.errors.join(' | ') || 'none');
 };
 

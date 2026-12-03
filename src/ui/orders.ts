@@ -19,6 +19,7 @@ import {
 } from '../sim/orders';
 import type { SimFrame } from '../frame';
 import { Good } from '../sim/goods';
+import { PostKind } from '../sim/squads';
 import { BUILDING_WORDS, capital } from './buildings';
 import './orders.css';
 
@@ -319,7 +320,7 @@ export function orderFor(tool: Tool, from: PickedTile, to: PickedTile): OrderCom
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-const DONE: Readonly<Record<Exclude<OrderOutcome['order'], 'palisade'>, (tiles: number) => string>> = {
+const DONE: Readonly<Record<Exclude<OrderOutcome['order'], 'palisade' | 'post'>, (tiles: number) => string>> = {
   chop: (tiles) => `${plural(tiles, 'tree', 'trees')} marked for felling.`,
   quarry: (tiles) => `${plural(tiles, 'rock tile', 'rock tiles')} marked for quarrying.`,
   stockpile: (tiles) => `${plural(tiles, 'tile joins', 'tiles join')} the stockpile zone.`,
@@ -335,9 +336,18 @@ const DONE: Readonly<Record<Exclude<OrderOutcome['order'], 'palisade'>, (tiles: 
   cancel: (tiles) => `Orders removed from ${plural(tiles, 'tile', 'tiles')}.`,
 };
 
+const POSTED: Readonly<Record<PostKind, string>> = {
+  [PostKind.None]: 'Taken off its post',
+  [PostKind.Gate]: 'Posted at the gate',
+  [PostKind.Gap]: 'Posted at the gap',
+  [PostKind.Section]: 'Posted at a section of the palisade',
+  [PostKind.Ground]: 'Posted on open ground',
+};
+
 /** What the status line says of an order's outcome. A refused place command is read on the orders as they were when it was refused. */
 export function outcomeWords(map: TileMap, orders: Orders, result: OrderOutcome, sent: OrderCommand | null): string {
   if (result.ok && result.order === 'palisade') return `${capital(segments(result.tiles))} placed.${tookNone(result.refused, true)}`;
+  if (result.ok && result.order === 'post') return result.post !== PostKind.None && result.tiles === 0 ? "No tile for the squad's line there." : `${POSTED[result.post]}.`;
   if (result.ok) return DONE[result.order](result.tiles);
   if (sent?.kind === 'palisade') return lineRefusedWords(map, orders, snapLine(sent.x0, sent.y0, sent.x1, sent.y1), result.refusal);
   if (sent?.kind === 'place') return refusedWords(map, orders, sent.building, sent.x, sent.y, result.refusal);
@@ -599,7 +609,7 @@ export function mountOrders(
     const changed = data.orders.claims.length > 0 || data.orders.sites.length > 0;
     if (data.outcome) {
       const result: OrderOutcome = data.outcome;
-      if (result.ok && (sent?.kind === 'place' || sent?.kind === 'palisade')) placed = hovered;
+      if (result.ok && result.order !== 'post' && (sent?.kind === 'place' || sent?.kind === 'palisade')) placed = hovered;
       const text = outcomeWords(map, orders, result, sent);
       outcome = { text, refused: !result.ok, until: performance.now() + OUTCOME_MS };
       window.clearTimeout(outcomeTimer);

@@ -5,7 +5,8 @@
 // most builders a site takes. `words` holds every reading of a row that the game builds from its word tables, with each
 // part a word can name filled from the table of that part. `born` holds the words of a child's title. A button whose
 // face follows its building's switches, as the levy's exemption does, lists in `faces` and `names` what it shows with
-// each set of switches.
+// each set of switches. `squadTitles` holds the name of every squad the levy can form, and `squadMen` the most men a
+// squad holds.
 import { GROWN_AGE } from '../../../../src/sim/aging';
 import { MAX_BUILDERS } from '../../../../src/sim/building';
 import { VILLAGER_HEALTH } from '../../../../src/sim/combat';
@@ -17,6 +18,7 @@ import { SHAMBLER_HEALTH } from '../../../../src/sim/monsters';
 import { NAMES, Sex } from '../../../../src/sim/names';
 import { SiteSwitch } from '../../../../src/sim/orders';
 import { BENCHMARK_POPULATION } from '../../../../src/sim/sim';
+import { MAX_SQUADS, SQUAD_MEN, SquadKind } from '../../../../src/sim/squads';
 import { BUILDING_WORDS, JOB_WORDS, capital, neededGoods } from '../../../../src/ui/buildings';
 import {
   ANY_SITE,
@@ -33,6 +35,7 @@ import {
   ROW_WORDS,
   SEX_WORDS,
   SHAMBLER_WORDS,
+  SQUAD_WORDS,
   STATE_WORDS,
   STORE_WORDS,
   WORKSHOP_WORDS,
@@ -147,6 +150,7 @@ const words: Record<string, Record<string, string[]>> = {
   site: { Work: values(ROW_WORDS.work) },
   palisade: { Segment: values(ROW_WORDS.segment), Gate: values(ROW_WORDS.gate), Doors: values(ROW_WORDS.doors), Health: [ROW_WORDS.segment.health(SEGMENT_HEALTH)] },
   shambler: { Doing: values(SHAMBLER_WORDS), Health: [`${SHAMBLER_HEALTH} of ${SHAMBLER_HEALTH}`] },
+  squad: { Spears: [SQUAD_WORDS.spears(SQUAD_MEN, SQUAD_MEN)], Post: values(SQUAD_WORDS.post), Doing: values(SQUAD_WORDS.doing) },
   ...Object.fromEntries(workshops.map((building) => [BUILDINGS[building].name, { Doing: [...workshopWords(building), ...anyone, ROW_WORDS.doing.nobody] }])),
 };
 /** A workplace's men on leave in the levy are at most its places. */
@@ -165,5 +169,7 @@ console.log(
     kinds,
     words,
     born: values(BORN_WORDS),
+    squadTitles: Array.from({ length: MAX_SQUADS }, (_, index) => SQUAD_WORDS.title[SquadKind.Levy](index + 1)),
+    squadMen: SQUAD_MEN,
   }),
 );

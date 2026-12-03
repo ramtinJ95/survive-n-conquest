@@ -14,15 +14,18 @@ export interface Grid {
   readonly cells: number;
   readonly head: Int32Array;
   readonly next: Int32Array;
+  /** How many times the grid was cleared to be built anew, so that a list read from it can tell which build it read. */
+  builds: number;
 }
 
 export function createGrid(mapSize: number, rows: number): Grid {
   const cells = Math.ceil(mapSize / CELL);
-  return { cells, head: new Int32Array(cells * cells).fill(-1), next: new Int32Array(rows).fill(-1) };
+  return { cells, head: new Int32Array(cells * cells).fill(-1), next: new Int32Array(rows).fill(-1), builds: 0 };
 }
 
 export function clearGrid(grid: Grid): void {
   grid.head.fill(-1);
+  grid.builds++;
 }
 
 export function addToGrid(grid: Grid, row: number, x: number, y: number): void {

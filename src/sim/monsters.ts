@@ -1,7 +1,7 @@
 import { kindOf, siteX0, siteY0 } from './buildings';
 import { type Season, TICKS_PER_SECOND, dayIndexAt, seasonAt } from './calendar';
 import type { FlowField } from './flowField';
-import { BLOWS, NEVER_STRUCK, aim, listShambler, onTheHunt } from './combat';
+import { BLOWS, NEVER_STRUCK, aim, blowReaches, listShambler, onTheHunt } from './combat';
 import { clearGrid, gridVillagers, villagerWithin } from './grid';
 import { type TileMap, clearWalkFenced, stepAllowedFenced, tileAt, walkable } from './map';
 import { hash, hashUnit } from './noise';
@@ -328,19 +328,20 @@ function enter(monsters: Monsters, row: number, tile: number): boolean {
 
 /**
  * One tick of an attacking shambler's chase: `SHAMBLER_STEP` straight toward
- * its target, until it stands within its blow's reach. While water, rock, a
- * building, or a palisade segment or gate lies on the straight way, it takes a
- * step of its walk toward the camp instead, where the sleepers it hunts lie,
- * until the way is clear.
+ * its target, until its blow reaches the target by `blowReaches`, the test its
+ * blow is struck by, so it never stands near enough by distance with a
+ * segment's corner in the way. While water, rock, a building, or a palisade
+ * segment or gate lies on the straight way, it takes a step of its walk toward
+ * the camp instead, where the sleepers it hunts lie, until the way is clear.
  */
 function chase(sim: Sim, row: number): void {
   const { map, monsters, villagers } = sim;
   const { x, y } = monsters;
   const target = monsters.target[row]!;
+  if (blowReaches(sim, villagers.x[target]!, villagers.y[target]!, x[row]!, y[row]!, BLOWS.shambler)) return;
   const dx = villagers.x[target]! - x[row]!;
   const dy = villagers.y[target]! - y[row]!;
   const distance = Math.sqrt(dx * dx + dy * dy);
-  if (distance <= BLOWS.shambler.reach) return;
   if (!clearWalkFenced(map, sim.segments, x[row]!, y[row]!, villagers.x[target]!, villagers.y[target]!)) {
     shamble(sim, row);
     return;
