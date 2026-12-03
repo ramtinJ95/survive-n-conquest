@@ -562,6 +562,18 @@ function placeSite(orders: Orders, building: Building, x: number, y: number): vo
   }
 }
 
+/**
+ * Turns a finished palisade segment that fell back into its site, in the same
+ * slot, with no work done and no health, its claim and its switches kept. The
+ * tile itself is the simulation's to open.
+ */
+export function reopenSite(orders: Orders, slot: number): void {
+  orders.sites.state[slot] = SiteState.Site;
+  orders.sites.work[slot] = 0;
+  orders.sites.health[slot] = 0;
+  orders.changes.slots[slot] = 1;
+}
+
 /** Frees the slot of a finished palisade segment and its tile's claim. The tile itself is the simulation's to open. */
 export function removeSegment(orders: Orders, slot: number): void {
   const { sites, size } = orders;

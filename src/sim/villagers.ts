@@ -745,16 +745,6 @@ function routeStands(map: TileMap, villagers: Villagers, id: number): boolean {
   return true;
 }
 
-/** Scratch for `leaveClosedLand`: the settle in which each tile last lost its walk to the camp, counted in `settles`. Not part of the simulation's state. */
-export interface LostLand {
-  readonly settle: Uint32Array;
-  settles: number;
-}
-
-export function createLostLand(tiles: number): LostLand {
-  return { settle: new Uint32Array(tiles), settles: 0 };
-}
-
 /**
  * Settles every unit after tiles stopped settlers, in the tick they did,
  * before the next unit moves. Tasks on land that lost its walk to the camp
@@ -763,26 +753,25 @@ export function createLostLand(tiles: number): LostLand {
  * the task up. A levied man whose route crossed it drops the route.
  *
  * Where a finished building closed them (`moves`), a villager on its tiles, or
- * on land that lost its walk in this change, as land that reached the camp
- * only across its site, moves to the nearest tile with a walk, and plans its
- * route again. A monster moves to the nearest tile off the palisade with a
- * walk in the monsters' field. A villager or a monster on a palisade segment
- * steps off it to the camp's side, by `stepOffSegment`. An animal on the house
- * moves to the nearest grass or forest. A villager on land that had no walk
- * before, as one a closed gate shut out, stays there.
+ * on the land `closeTiles` marked as cut off with them, as land that reached
+ * the camp only across its site, moves to the nearest tile with a walk, and
+ * plans its route again. A monster moves to the nearest tile off the palisade
+ * with a walk in the monsters' field. A villager or a monster on a palisade
+ * segment steps off it to the camp's side, by `stepOffSegment`. An animal on
+ * the house moves to the nearest grass or forest. A villager on land that had
+ * no walk before, as one a closed gate shut out, or that a palisade segment cut
+ * off, stays there.
  *
  * Where gates shut, nobody moves, and every villager with no task whose route
  * crossed a gate drops the route.
  */
 function leaveClosedLand(sim: Sim, moves: boolean): void {
   const { map, flow, villagers, monsters, animals, lostLand } = sim;
-  const settle = moves ? ++lostLand.settles : 0;
-  for (let i = 0; moves && i < flow.lostCount; i++) lostLand.settle[flow.lost[i]!] = settle;
   loseTasks(sim);
   for (let id = 0; id < villagers.count; id++) {
     if (villagers.state[id] === VillagerState.Dead) continue;
     const tile = tileAt(map, villagers.x[id]!, villagers.y[id]!);
-    const leaves = moves && (!walkable(map, tile) || lostLand.settle[tile] === settle);
+    const leaves = moves && (!walkable(map, tile) || lostLand.finish[tile] === lostLand.finishes);
     const moved = leaves && (stepOffSegment(sim, villagers.x, villagers.y, id) || standOn(sim, villagers.x, villagers.y, id, reached));
     if (moved) {
       villagers.targetX[id] = villagers.x[id]!;

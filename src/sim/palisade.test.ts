@@ -485,7 +485,7 @@ describe('a shambler whose way round a segment is long', () => {
     }
     expect(first).toBeGreaterThan(0);
     expect(health).toEqual(Array.from({ length: 381 }, (_, after) => 38 - 2 * Math.floor(after / 20)));
-    expect([sim.orders.sites.state[slot], sim.map.kinds[segment], sim.segments[segment]]).toEqual([SiteState.Free, TileKind.Grass, 0]);
+    expect([sim.orders.sites.state[slot], sim.map.kinds[segment], sim.segments[segment]]).toEqual([SiteState.Site, TileKind.Grass, 0]);
     expect(sim.tally.segmentsFallen).toBe(1);
     expect([sim.monsters.x[row], sim.monsters.y[row]]).toEqual([19.5, 9.5]);
     step(sim);

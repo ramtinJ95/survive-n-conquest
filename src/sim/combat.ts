@@ -1,4 +1,4 @@
-import { takeDownSegment } from './building';
+import { fellSegment } from './building';
 import { Building } from './buildings';
 import { addToGrid, firstCell, lastCell, nearestInOpen } from './grid';
 import { sideOf, tileAt, unfenced } from './map';
@@ -228,7 +228,8 @@ const ready = (blowAt: number, tick: number, blow: Blow) => tick - blowAt >= blo
  * its foe within reach, each at most once in its blow's `every` ticks. Every
  * blow of the tick lands before anyone dies or any segment falls, so two
  * fighters can kill each other. Then each villager at 0 health dies, killed by
- * a shambler, each shambler at 0 is gone, and each segment at 0 falls.
+ * a shambler, each shambler at 0 is gone, and each segment at 0 falls and
+ * becomes its site again.
  */
 export function strike(sim: Sim): void {
   const { monsters, villagers, orders, tick } = sim;
@@ -282,7 +283,7 @@ export function strike(sim: Sim): void {
     for (let slot = 0; slot < sites.used; slot++) {
       if (sites.kind[slot] !== Building.Palisade || sites.state[slot] !== SiteState.Built || sites.health[slot] !== 0) continue;
       sim.tally.segmentsFallen += 1;
-      takeDownSegment(sim, slot);
+      fellSegment(sim, slot);
     }
   }
 }

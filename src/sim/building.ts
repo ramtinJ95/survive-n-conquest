@@ -3,13 +3,13 @@ import { GOOD_KINDS, Good, STACK_LIMIT, type Unit } from './goods';
 import { openHouse } from './households';
 import { openWorkplace } from './jobs';
 import { TileKind, type TileMap, sideOf } from './map';
-import { Claim, MAX_SITES, type Orders, SiteState, finishSite, removeSegment, setSiteHealth, setSiteWork } from './orders';
+import { Claim, MAX_SITES, type Orders, SiteState, finishSite, removeSegment, reopenSite, setSiteHealth, setSiteWork, wantsOpen } from './orders';
 import { planPath } from './paths';
 import type { Sim } from './sim';
 import type { TaskKind } from './tasks';
 import { openStore } from './stores';
 import { unlistClosing } from './gates';
-import { changeTile, clearGateTile, closeTiles, noteTileChange } from './tileChanges';
+import { changeTile, clearGateTile, closeTiles, closeToMonsters, noteTileChange } from './tileChanges';
 import { type TileSet, createTileSet, nearestOpen, setOpen } from './tileSet';
 import { resetWorkplaceYears } from './workplaceYears';
 
@@ -149,46 +149,47 @@ export function deliver(sim: Sim, slot: number, good: Good): void {
  * Turns a site whose work is done into a building. Its materials are used up,
  * its tiles stop walkers, and the routes are brought up to date in place. A
  * palisade segment starts at full health, and the monsters' field weighs it
- * rather than stopping at it. The villagers leave the land it closed once the
+ * rather than stopping at it. A fallen gate built again is open or closed as
+ * its switches say: open, its tile turns `TileKind.Gate`, and only the
+ * monsters' field changes. The villagers leave the land it closed once the
  * work that finished it ends. A house becomes the home of a household that has
  * none, and a workplace asks for all its places and fills them.
  */
 export function finishBuilding(sim: Sim, slot: number): void {
   const { map, orders, siteTasks } = sim;
   const tiles = siteTiles(orders, slot);
+  const palisade = orders.sites.kind[slot] === Building.Palisade;
+  const gate = palisade && wantsOpen(orders, slot);
   for (let index = 0; index < tiles; index++) {
     const tile = siteTile(orders, slot, index);
     map.stackGood[tile] = Good.None;
     map.stackSize[tile] = 0;
-    map.kinds[tile] = TileKind.Built;
+    map.kinds[tile] = gate ? TileKind.Gate : TileKind.Built;
     noteTileChange(sim, tile);
     siteTasks.closing[index] = tile;
   }
   finishSite(orders, slot);
   if (orders.sites.kind[slot] === Building.House) openHouse(sim.households, sim.villagers, slot);
-  if (orders.sites.kind[slot] === Building.Palisade) {
+  if (palisade) {
     sim.segments[siteAnchor(orders, slot)] = 1;
     setSiteHealth(orders, slot, SEGMENT_HEALTH);
   }
   openStore(orders, sim.stores, slot);
-  closeTiles(sim, siteTasks.closing, tiles);
+  if (gate) {
+    closeToMonsters(sim, siteTasks.closing, tiles);
+    sim.gates.open += 1;
+  } else closeTiles(sim, siteTasks.closing, tiles, palisade);
   sim.tally.built += 1;
   refreshSite(sim, slot);
   if (kindOf(orders.sites, slot).places > 0) openWorkplace(sim, slot);
 }
 
 /**
- * Takes down a finished palisade segment or gate, as the player does from its
- * panel and as one falls to shamblers' blows. Its tile opens as grass in both
- * routes, its slot is free, and its logs are gone. A gate's tile that settlers
- * walked opens to the monsters alone. A slot that holds no finished segment is
- * left as it is.
+ * Opens the tile of a finished palisade segment or gate whose slot was freed or
+ * made a site again: grass in both routes, and off the closing gates. A gate's
+ * tile that settlers walked opens to the monsters alone.
  */
-export function takeDownSegment(sim: Sim, slot: number): void {
-  const { sites } = sim.orders;
-  if (slot < 0 || slot >= MAX_SITES || sites.state[slot] !== SiteState.Built || sites.kind[slot] !== Building.Palisade) return;
-  const tile = siteAnchor(sim.orders, slot);
-  removeSegment(sim.orders, slot);
+function openSegmentTile(sim: Sim, slot: number, tile: number): void {
   sim.segments[tile] = 0;
   unlistClosing(sim.gates, slot);
   if (sim.map.kinds[tile] !== TileKind.Gate) {
@@ -197,6 +198,39 @@ export function takeDownSegment(sim: Sim, slot: number): void {
   }
   sim.gates.open -= 1;
   clearGateTile(sim, tile);
+}
+
+/** Whether a slot holds a finished palisade segment or gate. */
+function standingSegment(sim: Sim, slot: number): boolean {
+  const { sites } = sim.orders;
+  return slot >= 0 && slot < MAX_SITES && sites.state[slot] === SiteState.Built && sites.kind[slot] === Building.Palisade;
+}
+
+/**
+ * Takes down a finished palisade segment or gate, as the player does from its
+ * panel. Its tile opens, its slot is free, and its logs are gone. A slot that
+ * holds no finished segment is left as it is.
+ */
+export function takeDownSegment(sim: Sim, slot: number): void {
+  if (!standingSegment(sim, slot)) return;
+  const tile = siteAnchor(sim.orders, slot);
+  removeSegment(sim.orders, slot);
+  openSegmentTile(sim, slot, tile);
+}
+
+/**
+ * Fells a finished palisade segment or gate that shamblers' blows brought to 0.
+ * It becomes its site again, in its slot, with its claim and its switches kept,
+ * no work done and no health, and its tile opens. Its logs are gone, so
+ * settlers supply 2 more and build it again as any site, and a gate comes back
+ * as a gate.
+ */
+export function fellSegment(sim: Sim, slot: number): void {
+  if (!standingSegment(sim, slot)) return;
+  const tile = siteAnchor(sim.orders, slot);
+  reopenSite(sim.orders, slot);
+  openSegmentTile(sim, slot, tile);
+  resetSite(sim, slot);
 }
 
 function cornerTile(orders: Orders, slot: number, corner: number): number {

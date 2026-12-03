@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUILDING, deliver, finishBuilding } from './building';
+import { BUILDING, deliver, fellSegment, finishBuilding } from './building';
 import { BUILDINGS, Building } from './buildings';
 import { TICKS_PER_DAY, firstTickOf, seasonAt } from './calendar';
 import { aim } from './combat';
@@ -8,9 +8,9 @@ import { type FlowField, createFlowField } from './flowField';
 import { gridVillagers } from './grid';
 import { DIRECTIONS, TileKind, type TileMap, copyMap, stepLength, stepTo, tileAt } from './map';
 import { MonsterState, SHAMBLER_HEALTH, nextTileIn } from './monsters';
-import { type OrderCommand, SiteState, SiteSwitch, setSiteWork, siteRefusal } from './orders';
+import { Claim, type OrderCommand, SiteState, SiteSwitch, setSiteWork, siteRefusal } from './orders';
 import { createPathSearch, findPath } from './paths';
-import { Good } from './goods';
+import { Good, refreshStack } from './goods';
 import { GATHERING } from './gathering';
 import { Sex } from './names';
 import { NO_STRAYS, type Population, type Sim, applyCommand, createSim, step } from './sim';
@@ -452,5 +452,72 @@ describe('a settler shut out by a closed gate', () => {
     expect(sim.flow.next[tileAt(sim.map, sim.villagers.x[1]!, sim.villagers.y[1]!)]).toBe(-1);
     expect(sim.flow.next[tileAt(sim.map, sim.monsters.x[row]!, sim.monsters.y[row]!)]).toBe(-1);
     expect(sim.monsters.x[row]).toBe(x1 + 6.5);
+  });
+});
+
+describe('a fallen segment or gate', () => {
+  /** Both fields match fresh builds on a copy of the map. */
+  function fieldsMatchFresh(sim: Sim) {
+    const map = copyMap(sim.map);
+    expect(Array.from(sim.flow.walk)).toEqual(Array.from(createFlowField(map, sim.camp).walk));
+    expect(Array.from(sim.monsterFlow.walk)).toEqual(Array.from(createFlowField(map, sim.camp, sim.segments.slice()).walk));
+    expect(offSteps(sim.map, sim.flow)).toEqual([]);
+  }
+
+  it('falls to a stray’s blows, open or closed, and becomes its site again with its claim and switches, its tile open in both fields', () => {
+    for (const closed of [false, true]) {
+      const sim = createSim(mapFrom(grass(40)), ALONE);
+      const { cx, y0, gate } = gatedRing(sim);
+      const slot = slotAt(sim, cx, y0);
+      if (closed) {
+        turn(sim, cx, y0, SiteSwitch.Closed, true);
+        step(sim);
+      }
+      sim.tick = duskOf(7);
+      const row = strayOn(sim, cx, 1);
+      for (let tick = 0; tick < 1200 && sim.orders.sites.state[slot] === SiteState.Built; tick++) step(sim);
+      const switches = closed ? SiteSwitch.Gate | SiteSwitch.Closed : SiteSwitch.Gate;
+      expect([sim.orders.sites.state[slot], sim.orders.sites.switches[slot], sim.orders.sites.work[slot], sim.orders.sites.health[slot]]).toEqual([SiteState.Site, switches, 0, 0]);
+      expect([sim.orders.claims[gate], sim.orders.siteOf[gate], sim.map.kinds[gate], sim.segments[gate]]).toEqual([Claim.Site, slot, TileKind.Grass, 0]);
+      expect([sim.gates.open, sim.gates.closingCount, sim.tally.segmentsFallen]).toEqual([0, 0, 1]);
+      fieldsMatchFresh(sim);
+      for (let tick = 0; tick < 40; tick++) step(sim);
+      expect(sim.monsters.y[row]).toBeGreaterThan(y0 + 1);
+    }
+  });
+
+  it('that was closing leaves the closing gates', () => {
+    const sim = createSim(mapFrom(grass(40)), { ...ALONE, villagers: 1 });
+    const { cx, y0 } = gatedRing(sim);
+    sim.villagers.x[0] = cx + 0.5;
+    sim.villagers.y[0] = y0 + 0.5;
+    turn(sim, cx, y0, SiteSwitch.Closed, true);
+    expect(sim.gates.closingCount).toBe(1);
+    fellSegment(sim, slotAt(sim, cx, y0));
+    expect([sim.gates.closingCount, sim.gates.open]).toEqual([0, 0]);
+  });
+
+  it('is supplied and built again by settlers, and a gate comes back open or closed as its switches say', () => {
+    for (const [switches, kind] of [[SiteSwitch.Gate, TileKind.Gate], [SiteSwitch.Gate | SiteSwitch.Closed, TileKind.Built], [0, TileKind.Built]] as const) {
+      const map = mapFrom(grass(40));
+      const sim = createSim(map, { ...ALONE, villagers: 4 });
+      const { cx, cy, y0, gate } = gatedRing(sim);
+      const slot = slotAt(sim, cx, y0);
+      if (switches !== SiteSwitch.Gate) turn(sim, cx, y0, SiteSwitch.Gate, false);
+      if (switches !== 0) turn(sim, cx, y0, SiteSwitch.Gate, true);
+      if ((switches & SiteSwitch.Closed) !== 0) turn(sim, cx, y0, SiteSwitch.Closed, true);
+      step(sim);
+      const pile = at(sim.map, cx - 3, cy + 3);
+      sim.map.stackGood[pile] = Good.Log;
+      sim.map.stackSize[pile] = 4;
+      refreshStack(sim, pile);
+      fellSegment(sim, slot);
+      const built = sim.tally.built;
+      for (let tick = 0; tick < 2 * TICKS_PER_DAY && sim.orders.sites.state[slot] !== SiteState.Built; tick++) step(sim);
+      expect([switches, sim.orders.sites.state[slot], sim.orders.sites.switches[slot], sim.orders.sites.health[slot], sim.map.kinds[gate], sim.segments[gate]]).toEqual([switches, SiteState.Built, switches, 40, kind, 1]);
+      expect([sim.tally.built - built, sim.map.stackSize[pile]]).toEqual([1, 2]);
+      expect(sim.gates.open).toBe(kind === TileKind.Gate ? 1 : 0);
+      fieldsMatchFresh(sim);
+    }
   });
 });

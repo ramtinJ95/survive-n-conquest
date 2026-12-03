@@ -26,8 +26,8 @@ import { type PathSearch, createPathSearch } from './paths';
 import { CAMP_FOOD, type Stores, createStores } from './stores';
 import { reachTasks, refreshTasks, reopenTasks } from './tasks';
 import { Sex, freeName } from './names';
-import { type TileChanges, createTileChanges } from './tileChanges';
-import { type LostLand, type Villagers, addVillager, createLostLand, createVillagers, moveVillagers, settleShutGates, startingNames, stopFallenTasks } from './villagers';
+import { type LostLand, type TileChanges, createLostLand, createTileChanges } from './tileChanges';
+import { type Villagers, addVillager, createVillagers, moveVillagers, settleShutGates, startingNames, stopFallenTasks } from './villagers';
 import { type WorkplaceYears, createWorkplaceYears, turnWorkplaceYears } from './workplaceYears';
 import { type Workshops, createWorkshops } from './workshops';
 
