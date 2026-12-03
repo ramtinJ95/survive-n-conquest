@@ -90,6 +90,26 @@ describe('the line at the palisade', () => {
     expect(line(sim, cx, cy - 4, 1).tiles).toEqual([[cx, cy - 5]]);
   });
 
+  it('takes the inside neighbors of both arms at a corner and no tile behind them, and a click inside the corner posts at a section', () => {
+    const { sim, cx, cy } = openMap();
+    standing(sim, cx - 5, cy - 5, cx + 3, cy - 5);
+    standing(sim, cx - 5, cy - 4, cx - 5, cy + 3);
+    expect(line(sim, cx - 5, cy - 5, 6)).toEqual({
+      post: PostKind.Section,
+      tiles: [[cx - 4, cy - 4], [cx - 3, cy - 4], [cx - 4, cy - 3], [cx - 2, cy - 4], [cx - 4, cy - 2], [cx - 1, cy - 4]],
+    });
+    const inside = line(sim, cx - 4, cy - 4, 6);
+    expect(inside.post).toBe(PostKind.Section);
+    expect(inside.tiles.every(([x, y]) => x === cx - 4 || y === cy - 4)).toBe(true);
+  });
+
+  it('counts a gap between two lone segments as a gap', () => {
+    const { sim, cx, cy } = openMap();
+    standing(sim, cx - 1, cy - 5);
+    standing(sim, cx + 1, cy - 5);
+    expect(line(sim, cx, cy - 4, 2)).toEqual({ post: PostKind.Gap, tiles: [[cx, cy - 5], [cx, cy - 4]] });
+  });
+
   it("takes an open gate's own tile first, and passes over a closed gate's", () => {
     const { sim, cx, cy } = openMap();
     standing(sim, cx - 6, cy - 5, cx + 6, cy - 5);

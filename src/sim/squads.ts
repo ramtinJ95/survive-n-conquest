@@ -148,7 +148,23 @@ function palisadeAlong(at: LineSite, x: number, y: number, dx: number, dy: numbe
   return 0;
 }
 
-/** Whether tile (x, y) is an opening: a walkable tile with no segment that lies between two palisade tiles at most `GAP_WIDTH + 1` apart in a row, a column or a diagonal, with only such tiles between them. */
+/** The axes along which a palisade tile (x, y) touches another palisade tile, one bit each in the order of `AXIS_X`. */
+function runsOf(at: LineSite, x: number, y: number): number {
+  let runs = 0;
+  for (let axis = 0; axis < 4; axis++) {
+    if (palisadeAt(at, x + AXIS_X[axis]!, y + AXIS_Y[axis]!) || palisadeAt(at, x - AXIS_X[axis]!, y - AXIS_Y[axis]!)) runs |= 1 << axis;
+  }
+  return runs;
+}
+
+/**
+ * Whether tile (x, y) is an opening: a walkable tile with no segment that lies
+ * between two palisade tiles at most `GAP_WIDTH + 1` apart in a row, a column
+ * or a diagonal, with only such tiles between them, where that axis is a run
+ * of one of the two, or one of them stands in no run. The run is what tells a
+ * gap from the inside of a corner, whose tiles lie between its two arms on a
+ * diagonal that neither arm runs along.
+ */
 function openingAt(at: LineSite, x: number, y: number): boolean {
   const { map, segments } = at;
   if (!onMap(map.size, x, y)) return false;
@@ -158,7 +174,10 @@ function openingAt(at: LineSite, x: number, y: number): boolean {
     const ahead = palisadeAlong(at, x, y, AXIS_X[axis]!, AXIS_Y[axis]!);
     if (ahead === 0) continue;
     const behind = palisadeAlong(at, x, y, -AXIS_X[axis]!, -AXIS_Y[axis]!);
-    if (behind > 0 && ahead + behind <= GAP_WIDTH + 1) return true;
+    if (behind === 0 || ahead + behind > GAP_WIDTH + 1) continue;
+    const runsAhead = runsOf(at, x + AXIS_X[axis]! * ahead, y + AXIS_Y[axis]! * ahead);
+    const runsBehind = runsOf(at, x - AXIS_X[axis]! * behind, y - AXIS_Y[axis]! * behind);
+    if (((runsAhead | runsBehind) & (1 << axis)) !== 0 || runsAhead === 0 || runsBehind === 0) return true;
   }
   return false;
 }
