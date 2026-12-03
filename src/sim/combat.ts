@@ -3,7 +3,7 @@ import { Building } from './buildings';
 import { addToGrid, firstCell, lastCell, nearestInOpen } from './grid';
 import { sideOf, tileAt, unfenced } from './map';
 import { MonsterState, nextTileIn, removeMonster } from './monsters';
-import { SiteState, setSiteHealth } from './orders';
+import { SiteState, SiteSwitch, setSiteHealth, switchedOn } from './orders';
 import { refreshRepair } from './repairing';
 import type { Sim } from './sim';
 import { Good } from './goods';
@@ -55,6 +55,57 @@ export function onTheHunt(state: number): boolean {
 }
 
 const near = (ax: number, ay: number, bx: number, by: number, reach: number) => (ax - bx) ** 2 + (ay - by) ** 2 <= reach * reach;
+
+/** A spear reaches this many tiles across a gate. */
+export const SPEAR_ACROSS_GATE = 2;
+
+/** What a straight blow passes over: no palisade tile, one gate and nothing else, or anything more. */
+const Crossing = { None: 0, Gate: 1, Wall: 2 } as const;
+type Crossing = (typeof Crossing)[keyof typeof Crossing];
+
+/**
+ * What the straight way from one point to another crosses of the palisade,
+ * sampled every quarter tile as `clearWalkFenced` walks it, on the tiles
+ * between the two end tiles. A step between two palisade tiles that touch at
+ * a corner crosses them both, as a diagonal wall.
+ */
+function crossing(sim: Sim, ax: number, ay: number, bx: number, by: number): Crossing {
+  const { map, segments, orders } = sim;
+  const from = tileAt(map, ax, ay);
+  const to = tileAt(map, bx, by);
+  const steps = Math.ceil(Math.hypot(bx - ax, by - ay) * 4);
+  let gate = -1;
+  let x = ax;
+  let y = ay;
+  for (let at = 1; at <= steps; at++) {
+    const nx = ax + ((bx - ax) * at) / steps;
+    const ny = ay + ((by - ay) * at) / steps;
+    if (Math.floor(nx) !== Math.floor(x) && Math.floor(ny) !== Math.floor(y) && segments[tileAt(map, nx, y)] === 1 && segments[tileAt(map, x, ny)] === 1) return Crossing.Wall;
+    x = nx;
+    y = ny;
+    const tile = tileAt(map, x, y);
+    if (tile === from || tile === to || segments[tile] !== 1) continue;
+    if (!switchedOn(orders, orders.siteOf[tile]!, SiteSwitch.Gate) || (gate >= 0 && gate !== tile)) return Crossing.Wall;
+    gate = tile;
+  }
+  return gate < 0 ? Crossing.None : Crossing.Gate;
+}
+
+/**
+ * Whether a blow struck from one point reaches a target at another: within
+ * the blow's reach with no palisade tile between them, or, for a spear,
+ * within `SPEAR_ACROSS_GATE` across one gate and no other palisade tile. No
+ * other blow reaches across the palisade. With no palisade tile between the
+ * two points it answers as a plain test of the reach does.
+ */
+export function blowReaches(sim: Sim, ax: number, ay: number, bx: number, by: number, blow: Blow): boolean {
+  const distance = (ax - bx) ** 2 + (ay - by) ** 2;
+  const across = blow === BLOWS.spear ? SPEAR_ACROSS_GATE : 0;
+  if (distance > blow.reach * blow.reach && distance > across * across) return false;
+  const crossed = crossing(sim, ax, ay, bx, by);
+  if (crossed === Crossing.None) return distance <= blow.reach * blow.reach;
+  return crossed === Crossing.Gate && distance <= across * across;
+}
 
 /**
  * The regions of the land with every palisade segment and gate counted as
@@ -224,11 +275,11 @@ const ready = (blowAt: number, tick: number, blow: Blow) => tick - blowAt >= blo
 
 /**
  * The blows of a tick, after every unit moved. Each attacking shambler strikes
- * its target within reach, each breaking shambler the segment in its way, and
- * at the awake camp or while the levy stands each fighting villager strikes
- * its foe within reach, each at most once in its blow's `every` ticks. Every
- * blow of the tick lands before anyone dies or any segment falls, so two
- * fighters can kill each other. Then each villager at 0 health dies, killed by
+ * its target its blow reaches, each breaking shambler the segment in its way,
+ * and at the awake camp or while the levy stands each fighting villager
+ * strikes the foe his blow reaches, by `blowReaches`, each at most once in its
+ * blow's `every` ticks. Every blow of the tick lands before anyone dies or any
+ * segment falls, so two fighters can kill each other. Then each villager at 0 health dies, killed by
  * a shambler, each shambler at 0 is gone, and each segment at 0 falls and
  * becomes its site again.
  */
@@ -250,7 +301,7 @@ export function strike(sim: Sim): void {
       continue;
     }
     const target = monsters.target[row]!;
-    if (!near(villagers.x[target]!, villagers.y[target]!, monsters.x[row]!, monsters.y[row]!, shambler.reach)) continue;
+    if (!blowReaches(sim, villagers.x[target]!, villagers.y[target]!, monsters.x[row]!, monsters.y[row]!, shambler)) continue;
     monsters.blowAt[row] = tick;
     villagers.health[target] = Math.max(villagers.health[target]! - shambler.damage, 0);
     fell ||= villagers.health[target] === 0;
@@ -261,7 +312,7 @@ export function strike(sim: Sim): void {
       const foe = villagers.foe[id]!;
       if (villagers.state[id] !== VillagerState.Fighting || foe < 0 || !onTheHunt(monsters.state[foe]!)) continue;
       const blow = villagerBlow(villagers, id);
-      if (!ready(villagers.blowAt[id]!, tick, blow) || !near(villagers.x[id]!, villagers.y[id]!, monsters.x[foe]!, monsters.y[foe]!, blow.reach)) continue;
+      if (!ready(villagers.blowAt[id]!, tick, blow) || !blowReaches(sim, villagers.x[id]!, villagers.y[id]!, monsters.x[foe]!, monsters.y[foe]!, blow)) continue;
       villagers.blowAt[id] = tick;
       monsters.health[foe] = Math.max(monsters.health[foe]! - blow.damage, 0);
       felled ||= monsters.health[foe] === 0;

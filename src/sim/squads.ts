@@ -1,4 +1,6 @@
-import { walkable } from './map';
+import { blowReaches, onTheHunt, villagerBlow } from './combat';
+import { CELL } from './grid';
+import { DIRECTIONS, stepLength, stepTo, walkable } from './map';
 import { type Orders, SiteSwitch, switchedOn } from './orders';
 import type { Sim } from './sim';
 import { NO_TASK, VillagerState } from './villagerState';
@@ -525,4 +527,123 @@ export function postTileOf(sim: Sim, id: number): number {
   if (row < 0 || squads.post[row] === PostKind.None) return -1;
   const tile = squads.tiles[row * SQUAD_MEN + villagers.place[id]!]!;
   return tile >= 0 && sim.flow.next[tile] !== -1 ? tile : -1;
+}
+
+const HALF_BOX = GROUND_BOX / 2;
+
+/** The index in a squad's box of map tile (x, y), or -1 outside the box. The box reaches `HALF_BOX` tiles before the chosen tile and one less after it. */
+function boxIndex(squads: Squads, size: number, row: number, x: number, y: number): number {
+  const chosen = squads.chosen[row]!;
+  const bx = x - (chosen % size) + HALF_BOX;
+  const by = y - Math.floor(chosen / size) + HALF_BOX;
+  return bx < 0 || by < 0 || bx >= GROUND_BOX || by >= GROUND_BOX ? -1 : by * GROUND_BOX + bx;
+}
+
+/**
+ * Lays a posted squad's ground anew when the settlers' ways changed since it
+ * was last laid, or its line did: every tile of its box within `SQUAD_GROUND`
+ * of walk, by the settlers' ways, from a tile of its line, held by a man or
+ * not. The walk never steps onto a gate: a tile of the line on an open gate is
+ * ground, and the walk goes on from it no farther, so the squad does not cross
+ * a gate to fight. A fallen segment's tile is walkable and joins the ground.
+ */
+function layGround(sim: Sim, row: number): void {
+  const { map, squads, segments } = sim;
+  if (squads.groundChanges[row] === sim.flow.changes) return;
+  squads.groundChanges[row] = sim.flow.changes;
+  const { size } = map;
+  const { walk, queue, queued } = squads;
+  const box = GROUND_BOX * GROUND_BOX;
+  const chosen = squads.chosen[row]!;
+  const x0 = (chosen % size) - HALF_BOX;
+  const y0 = Math.floor(chosen / size) - HALF_BOX;
+  walk.fill(Infinity);
+  queued.fill(0);
+  let head = 0;
+  let queuedCount = 0;
+  for (let index = row * SQUAD_MEN; index < (row + 1) * SQUAD_MEN; index++) {
+    const tile = squads.tiles[index]!;
+    if (tile < 0) continue;
+    const local = boxIndex(squads, size, row, tile % size, Math.floor(tile / size));
+    if (local < 0 || queued[local] === 1) continue;
+    walk[local] = 0;
+    queued[local] = 1;
+    queue[(head + queuedCount++) % box] = local;
+  }
+  while (queuedCount > 0) {
+    const local = queue[head]!;
+    head = (head + 1) % box;
+    queuedCount--;
+    queued[local] = 0;
+    const lx = local % GROUND_BOX;
+    const ly = (local - lx) / GROUND_BOX;
+    if (segments[(y0 + ly) * size + x0 + lx] === 1 || !walkable(map, (y0 + ly) * size + x0 + lx)) continue;
+    for (let direction = 0; direction < DIRECTIONS; direction++) {
+      const to = stepTo(map, x0 + lx, y0 + ly, direction);
+      if (to < 0 || segments[to] === 1) continue;
+      const near = boxIndex(squads, size, row, to % size, (to - (to % size)) / size);
+      const through = walk[local]! + stepLength(direction);
+      if (near < 0 || through > SQUAD_GROUND || through >= walk[near]!) continue;
+      walk[near] = through;
+      if (queued[near] === 1) continue;
+      queued[near] = 1;
+      queue[(head + queuedCount++) % box] = near;
+    }
+  }
+  const base = row * box;
+  for (let local = 0; local < box; local++) squads.ground[base + local] = walk[local]! <= SQUAD_GROUND ? 1 : 0;
+}
+
+/** Whether a point lies on a posted squad's ground, as last laid. */
+function onGround(sim: Sim, row: number, x: number, y: number): boolean {
+  const local = boxIndex(sim.squads, sim.map.size, row, Math.floor(x), Math.floor(y));
+  return local >= 0 && sim.squads.ground[row * GROUND_BOX * GROUND_BOX + local] === 1;
+}
+
+/**
+ * The shambler a posted man fights, kept in his `foe`: the one he has while it
+ * hunts and his blow reaches it, or it stands on his squad's ground within his
+ * blow's reach; or else the hunting shambler nearest him, equally near ones to
+ * the lowest row, that stands on the ground or that his blow reaches, among
+ * those in his squad's box; or -1. He never keeps one that left the ground
+ * beyond his blow, so he goes back to his tile.
+ */
+export function squadFoe(sim: Sim, id: number): number {
+  const { villagers, monsters, shamblerGrid: grid, squads } = sim;
+  const { size } = sim.map;
+  const row = villagers.squad[id]!;
+  layGround(sim, row);
+  const blow = villagerBlow(villagers, id);
+  const vx = villagers.x[id]!;
+  const vy = villagers.y[id]!;
+  const kept = villagers.foe[id]!;
+  if (kept >= 0 && onTheHunt(monsters.state[kept]!)) {
+    const kx = monsters.x[kept]!;
+    const ky = monsters.y[kept]!;
+    if (blowReaches(sim, vx, vy, kx, ky, blow) || (onGround(sim, row, kx, ky) && (kx - vx) ** 2 + (ky - vy) ** 2 <= blow.reach * blow.reach)) return kept;
+  }
+  const chosen = squads.chosen[row]!;
+  const x0 = (chosen % size) - HALF_BOX;
+  const y0 = Math.floor(chosen / size) - HALF_BOX;
+  const { head, next, cells } = grid;
+  const gx1 = Math.min(Math.floor((x0 + GROUND_BOX - 1) / CELL), cells - 1);
+  const gy1 = Math.min(Math.floor((y0 + GROUND_BOX - 1) / CELL), cells - 1);
+  let best = -1;
+  let bestDistance = Infinity;
+  for (let gy = Math.max(Math.floor(y0 / CELL), 0); gy <= gy1; gy++) {
+    for (let gx = Math.max(Math.floor(x0 / CELL), 0); gx <= gx1; gx++) {
+      for (let shambler = head[gy * cells + gx]!; shambler >= 0; shambler = next[shambler]!) {
+        if (!onTheHunt(monsters.state[shambler]!)) continue;
+        const x = monsters.x[shambler]!;
+        const y = monsters.y[shambler]!;
+        const distance = (x - vx) ** 2 + (y - vy) ** 2;
+        if (distance > bestDistance || (distance === bestDistance && shambler > best)) continue;
+        if (!onGround(sim, row, x, y) && !blowReaches(sim, vx, vy, x, y, blow)) continue;
+        best = shambler;
+        bestDistance = distance;
+      }
+    }
+  }
+  villagers.foe[id] = best;
+  return best;
 }
