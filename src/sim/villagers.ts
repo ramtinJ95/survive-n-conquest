@@ -927,15 +927,12 @@ function serveDawn(sim: Sim, id: number): void {
 
 /**
  * One tick of a levied man, by day and by night alike. He walks to a hut for a
- * spear while he holds that task, then marches along the camp's flow field to
- * the camp center and stands at the camp. There he takes his meal and his
- * night the first tick of the night that finds him there, as a settler who
- * sleeps at the camp, and fights on the levy's ground. One that closed gates
- * shut out waits at the wall until a gate opens, and the dawn judges him as
- * one never judged.
+ * spear while he holds that task, and then serves at the camp. One that closed
+ * gates shut out waits at the wall until a gate opens, and the dawn judges him
+ * as one never judged.
  */
 function serve(sim: Sim, id: number, night: boolean, thinks: boolean): void {
-  const { map, flow, villagers } = sim;
+  const { villagers } = sim;
   const { state } = villagers;
   if (villagers.task[id] !== NO_TASK) {
     doTask(sim, id);
@@ -947,21 +944,37 @@ function serve(sim: Sim, id: number, night: boolean, thinks: boolean): void {
     waitAtWall(sim, id);
     return;
   }
+  serveAtCamp(sim, id, night, thinks);
+}
+
+/**
+ * A levied man marches along the camp's flow field to the camp center and
+ * stands at the camp. There he takes his meal and his night the first tick of
+ * the night that finds him there, as a settler who sleeps at the camp, and
+ * fights on the levy's ground.
+ */
+function serveAtCamp(sim: Sim, id: number, night: boolean, thinks: boolean): void {
+  const { state } = sim.villagers;
   if (state[id] !== VillagerState.Standing && state[id] !== VillagerState.Fighting) {
-    state[id] = VillagerState.Marching;
-    const centerX = (flow.goal % map.size) + 0.5;
-    const centerY = Math.floor(flow.goal / map.size) + 0.5;
-    if (villagers.x[id] !== centerX || villagers.y[id] !== centerY) {
-      stepHome(sim, id);
-      return;
-    }
+    if (!marchToCenter(sim, id)) return;
     state[id] = VillagerState.Standing;
   }
-  if (night && villagers.judged[id] === 0) {
+  if (night && sim.villagers.judged[id] === 0) {
     comeHome(sim, id, CAMP_STORE);
     if (state[id] === VillagerState.Dead) return;
   }
   standGround(sim, id, thinks);
+}
+
+/** One tick of a levied man marching along the camp's flow field to the camp center. Returns whether he stands on the center. */
+function marchToCenter(sim: Sim, id: number): boolean {
+  const { map, flow, villagers } = sim;
+  villagers.state[id] = VillagerState.Marching;
+  const centerX = (flow.goal % map.size) + 0.5;
+  const centerY = Math.floor(flow.goal / map.size) + 0.5;
+  if (villagers.x[id] === centerX && villagers.y[id] === centerY) return true;
+  stepHome(sim, id);
+  return false;
 }
 
 /**
