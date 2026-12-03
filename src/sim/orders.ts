@@ -3,6 +3,7 @@ import { campTile, underCamp } from './camp';
 import { Claim } from './claims';
 import { type Line, lineX, lineY, snapLine } from './line';
 import { TileKind, type TileMap, walkable } from './map';
+import type { PostOutcome } from './squads';
 
 export { Claim };
 
@@ -113,6 +114,7 @@ export type OrderOutcome =
   | { readonly ok: true; readonly order: AreaOrder | Exclude<BuildingName, 'palisade'>; readonly tiles: number }
   // `tiles` segments placed, and `refused` tiles of the line that took none.
   | { readonly ok: true; readonly order: 'palisade'; readonly tiles: number; readonly refused: number }
+  | PostOutcome
   | { readonly ok: false; readonly order: AreaOrder | BuildingName; readonly refusal: Refusal };
 
 /**

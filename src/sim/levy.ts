@@ -7,6 +7,7 @@ import { fillPlaces } from './jobs';
 import { Sex } from './names';
 import { SiteSwitch, switchedOn } from './orders';
 import type { Sim } from './sim';
+import { endLevySquads, joinSquad, leaveSquad } from './squads';
 import { ARMING_TASK, endTask } from './tasks';
 import { Leave, VillagerState } from './villagerState';
 import { nightfall } from './villagers';
@@ -39,7 +40,8 @@ export function eligible(sim: Sim, id: number): boolean {
 /**
  * Calls a man to the levy. He ends his task, puts down what he carries, and
  * walks to the nearest spearmaker's hut that holds a spear when he holds none,
- * or to the camp when he holds one or none is left. His place stays his.
+ * or to the camp when he holds one or none is left. His place stays his. He
+ * joins a squad of the levy, by `joinSquad`.
  */
 function call(sim: Sim, id: number): void {
   const { villagers } = sim;
@@ -53,6 +55,7 @@ function call(sim: Sim, id: number): void {
   villagers.workTile[id] = -1;
   villagers.pathLength[id] = 0;
   villagers.pathCursor[id] = 0;
+  joinSquad(sim, id);
   if (ARMING.take(sim, id)) {
     villagers.task[id] = ARMING_TASK;
     villagers.state[id] = VillagerState.Walking;
@@ -61,14 +64,15 @@ function call(sim: Sim, id: number): void {
 
 /**
  * Ends a man's leave where he stands. He goes back to the place he kept, or
- * comes back with no job if he lost it, and keeps his spear. By day he is idle
- * until his next look for work. By night he goes home, or to the camp, as at a
+ * comes back with no job if he lost it, and keeps his spear. His place in his
+ * squad empties. By day he is idle until his next look for work. By night he goes home, or to the camp, as at a
  * dusk, so a dawn that finds him on the way judges him as one who never came
  * home, and a man whose night was judged at the camp keeps that judgement.
  */
 function release(sim: Sim, id: number): void {
   const { villagers } = sim;
   endTask(sim, id);
+  leaveSquad(sim, id);
   villagers.leave[id] = Leave.None;
   villagers.foe[id] = -1;
   villagers.state[id] = VillagerState.Idle;
@@ -109,10 +113,11 @@ export function muster(sim: Sim): void {
   levy.housed = housed;
 }
 
-/** Ends the levy: every levied man goes back as `release` says, and a man who had no job is free for an open place again. */
+/** Ends the levy and its squads: every levied man goes back as `release` says, and a man who had no job is free for an open place again. */
 function dismiss(sim: Sim): void {
   const { villagers, levy } = sim;
   for (let id = 0; id < villagers.count; id++) if (villagers.leave[id] === Leave.Levy) release(sim, id);
+  endLevySquads(sim);
   levy.stands = false;
   levy.men = 0;
   levy.armed = 0;

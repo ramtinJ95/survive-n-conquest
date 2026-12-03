@@ -25,6 +25,7 @@ import { MAX_SITES, type OrderCommand, type OrderOutcome, type Orders, type Site
 import { type PathSearch, createPathSearch } from './paths';
 import { type Repairs, createRepairs } from './repairing';
 import { CAMP_FOOD, type Stores, createStores } from './stores';
+import { type Squads, createSquads, postSquad, unpostSquad } from './squads';
 import { type RefreshMarks, createRefreshMarks, reachTasks, refreshTasks, reopenTasks } from './tasks';
 import { Sex, freeName } from './names';
 import { type LostLand, type TileChanges, createLostLand, createTileChanges } from './tileChanges';
@@ -46,6 +47,10 @@ export type Command =
   | { readonly kind: 'ringBell' }
   // Takes down the finished palisade segment in `slot`.
   | { readonly kind: 'removeSegment'; readonly slot: number }
+  // Posts the squad in row `squad` at the gate, gap or section of the palisade beside tile (x, y), or on open ground there.
+  | { readonly kind: 'postSquad'; readonly squad: number; readonly x: number; readonly y: number }
+  // Takes the squad in row `squad` off its post.
+  | { readonly kind: 'unpostSquad'; readonly squad: number }
   | OrderCommand;
 
 /** A settler of a stated age in whole years on day 1, with a stated life span or, without one, the seed's. */
@@ -305,6 +310,7 @@ export interface Sim {
   readonly thisYear: { born: number; died: number };
   readonly workplaceYears: WorkplaceYears;
   readonly levy: Levy;
+  readonly squads: Squads;
   tick: number;
   /** Dawns passed since the start. */
   dawns: number;
@@ -429,6 +435,7 @@ export function createSim(source: TileMap, population: Population): Sim {
     thisYear: { born: 0, died: 0 },
     workplaceYears: createWorkplaceYears(),
     levy: createLevy(),
+    squads: createSquads(map.size * map.size),
     tick: 0,
     dawns: 0,
     hires: 0,
@@ -447,7 +454,7 @@ export function createSim(source: TileMap, population: Population): Sim {
   return sim;
 }
 
-/** Returns what became of an order, and nothing for a clock command, a change of places or switches, or the bell. */
+/** Returns what became of an order or a post, and nothing for a clock command, a change of places or switches, or the bell. */
 export function applyCommand(sim: Sim, command: Command): OrderOutcome | undefined {
   switch (command.kind) {
     case 'togglePause':
@@ -489,6 +496,10 @@ export function applyCommand(sim: Sim, command: Command): OrderOutcome | undefin
     case 'ringBell':
       if (!sim.over) ringBell(sim);
       return;
+    case 'postSquad':
+      return postSquad(sim, command.squad, command.x, command.y);
+    case 'unpostSquad':
+      return unpostSquad(sim, command.squad);
   }
 }
 

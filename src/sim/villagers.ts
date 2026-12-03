@@ -18,6 +18,7 @@ import { COLD, HUNGER, type Need, WARM_SOURCES, eat, lightFire, meetNeed, storeO
 import { MonsterState, settleTrail } from './monsters';
 import { MAX_PATH, planPath } from './paths';
 import type { Sim } from './sim';
+import { leaveSquad } from './squads';
 import { CAMP_STORE } from './stores';
 import { endTask, loseTasks, stands, takeTask, taskKind } from './tasks';
 import { Cause, Leave, NO_TASK, THINK_GROUPS, VILLAGER_ROWS, VillagerState } from './villagerState';
@@ -127,6 +128,9 @@ export interface Villagers {
   readonly weapon: Uint8Array;
   /** 1 once the villager's meal and night are judged tonight, until the dawn. A villager is judged once a night, wherever the night finds it. */
   readonly judged: Uint8Array;
+  /** The row of the squad each levied man serves in, or -1, and his place in it. */
+  readonly squad: Int16Array;
+  readonly place: Uint8Array;
 }
 
 function draw(map: TileMap, villagers: Villagers, id: number): number {
@@ -239,6 +243,8 @@ export function createVillagers(): Villagers {
     leave: new Uint8Array(rows),
     weapon: new Uint8Array(rows),
     judged: new Uint8Array(rows),
+    squad: new Int16Array(rows).fill(-1),
+    place: new Uint8Array(rows),
   };
   return villagers;
 }
@@ -1056,7 +1062,7 @@ export function moveVillagers(sim: Sim, night: boolean): void {
 /**
  * Removes the villager from the map for good, of `cause`, at this tick. It
  * gives its task up, as a cancelled one, and puts down what it carries and its
- * spear, and its leave ends. Its
+ * spear, and its leave ends, which empties its place in its squad. Its
  * row stays, so ids and households hold. Its place at a workplace opens to the
  * nearest villager without a job. When it was its household's last member, the house goes to
  * the next household without one. When it was the last villager, the
@@ -1067,6 +1073,7 @@ export function die(sim: Sim, id: number, cause: Cause): void {
   endTask(sim, id);
   if (villagers.carried[id] !== Good.None) putDownHeld(sim, id);
   if (villagers.weapon[id] !== Good.None && putDown(sim, tileAt(sim.map, villagers.x[id]!, villagers.y[id]!), Good.Spear, 1)) villagers.weapon[id] = Good.None;
+  leaveSquad(sim, id);
   villagers.leave[id] = Leave.None;
   villagers.state[id] = VillagerState.Dead;
   villagers.cause[id] = cause;
