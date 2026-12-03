@@ -10886,6 +10886,28 @@ function boxChange(pngA, pngB, width, box, other = box) {
 /** A box that changes by more than this many channel steps has changed in a way the eye sees. */
 const SEGMENT_CHANGE = 8;
 
+/** The accessible name of the label over a palisade site, or over a line of them that touch. */
+const PALISADE_LABEL = /^Palisade (site|line of \d+ sites)$/;
+/** How many groups the tiles make, each tile with every tile beside it or at its corner. */
+function touchingGroups(tiles) {
+  const left = new Set(tiles.map(([x, y]) => `${x},${y}`));
+  let groups = 0;
+  for (const start of left) {
+    groups++;
+    const queue = [start];
+    left.delete(start);
+    while (queue.length > 0) {
+      const [x, y] = queue.pop().split(',').map(Number);
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const next = `${x + dx},${y + dy}`;
+          if (left.delete(next)) queue.push(next);
+        }
+      }
+    }
+  }
+  return groups;
+}
 const segmentWords = (count) => `${count} palisade ${count === 1 ? 'segment' : 'segments'}`;
 const tookNoneWords = (count, done) => (count === 0 ? '' : ` ${count} ${count === 1 ? 'tile' : 'tiles'} of the line ${done ? 'took' : count === 1 ? 'takes' : 'take'} none.`);
 
@@ -11007,8 +11029,13 @@ SCENARIOS.palisade = async (session) => {
   await page.keyboard.press('Escape');
   await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
   await session.still(page);
-  const labels = await page.getByRole('status', { name: 'Palisade site' }).count();
-  session.check(`each segment is a site of its own, with its own label: ${placed} Palisade site labels`, labels === placed, `${labels} labels`);
+  const labels = await page.getByRole('status', { name: PALISADE_LABEL }).count();
+  const groups = touchingGroups(lines.flatMap(({ line }) => line.filter(([, , refusal]) => refusal === null).map(([x, y]) => [x, y])));
+  session.check(
+    `each line of segment sites that touch, by side or corner, has one label: ${groups} labels over the ${placed} sites`,
+    labels === groups,
+    `${labels} labels: ${(await page.getByRole('status', { name: PALISADE_LABEL }).evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')))).join(', ')}`,
+  );
 
   await reachStop(page, 'waiting');
   const waiting = await click(page, segmentAt(PALISADE_STOPS.waiting.site));
@@ -11043,7 +11070,7 @@ SCENARIOS.palisade = async (session) => {
     session.check(`by day the segment (${row}) stands where there was bare ground`, change > SEGMENT_CHANGE, `mean difference ${change.toFixed(1)} over the ${2 * SEGMENT_HALF} px box around it, needs more than ${SEGMENT_CHANGE}`);
   }
   const standing = await segmentsRow(page);
-  session.check(`the Stockpiles panel counts the ${at.built.standing} finished segments`, standing === at.built.standing && (await page.getByRole('status', { name: 'Palisade site' }).count()) === 0, `Palisade segments ${standing}`);
+  session.check(`the Stockpiles panel counts the ${at.built.standing} finished segments`, standing === at.built.standing && (await page.getByRole('status', { name: PALISADE_LABEL }).count()) === 0, `Palisade segments ${standing}`);
   const cut = play.since();
 
   await reachStop(page, 'midnight');
@@ -11079,7 +11106,7 @@ SCENARIOS.palisade = async (session) => {
   await page.keyboard.press('Escape');
   await page.mouse.move(CLIP.width - 5, CLIP.height - 5);
   await session.still(page);
-  session.check('Escape before the release orders nothing', (await page.getByRole('status', { name: 'Palisade site' }).count()) === 0 && (await segmentsRow(page)) === at.built.standing, `Palisade segments ${await segmentsRow(page)}`);
+  session.check('Escape before the release orders nothing', (await page.getByRole('status', { name: PALISADE_LABEL }).count()) === 0 && (await segmentsRow(page)) === at.built.standing, `Palisade segments ${await segmentsRow(page)}`);
 
   await reachStop(page, 'alarm');
   const alarmLine = `Day 7, ${sim.stray.alarm.minute.slice(-5)}. A shambler comes from the ${sim.stray.alarm.side}.`;
