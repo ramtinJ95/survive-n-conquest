@@ -17,7 +17,7 @@ import { jobOf } from '../src/sim/jobs';
 import { TileKind, type TileMap, tileAt, walkable } from '../src/sim/map';
 import { campTile } from '../src/sim/camp';
 import { generateMap } from '../src/sim/mapgen';
-import { Claim, MAX_SITES, SiteState } from '../src/sim/orders';
+import { Claim, MAX_SITES, SiteState, SiteSwitch } from '../src/sim/orders';
 import { CLEAR_OF, MAX_MONSTERS, MonsterState, strayTiles } from '../src/sim/monsters';
 import { type Readiness, readinessOf } from '../src/sim/readiness';
 import { BENCHMARK_POPULATION, type Population, type Sim, type StartingHousehold, type StartingSettler, type Tally, applyCommand, createSim, step } from '../src/sim/sim';
@@ -166,6 +166,13 @@ const RUNS = ['spring', 'winter', ...(FARM_GRID === 0 ? [] : ['harvest'])].filte
 const NIGHT_STRAYS_AT = process.argv.indexOf('--night-strays');
 const NIGHT = { size: 512, day: 9, strays: NIGHT_STRAYS_AT < 0 ? MAX_MONSTERS : Number(process.argv[NIGHT_STRAYS_AT + 1]), afterDawn: 500 } as const;
 const NIGHT_WARMUP = WINTER.warmupTicks + TICKS_PER_DAY - dawnTick('Winter');
+/**
+ * `beforeDusk` ticks before the night run's dusk, in its warm-up, the player makes a gate of the finished segment nearest the
+ * middle of the ring's north, east and south sides, which run whole, so the settlers come and go through them too.
+ * The player closes the east gate at measured tick `close` and opens it again at `open`. A close waits for an empty
+ * tile, so the bench times the command with its step and the tick in which the gate's tile closes. `--no-gates` makes none.
+ */
+const NIGHT_GATES = process.argv.includes('--no-gates') ? null : { beforeDusk: 600, close: 200, open: 800 };
 /** The youngest and the oldest age of the settlement in its later years, every age between as likely as another. */
 const AGES = { youngest: 16, oldest: 75 };
 /**
@@ -549,6 +556,38 @@ interface SegmentTimes {
   finishes: number;
   worstFinish: number;
   removal: { tick: number; ms: number } | null;
+}
+
+/** The tile of a site's anchor. */
+function siteTile(sim: Sim, slot: number): number {
+  return sim.orders.sites.y[slot]! * sim.orders.size + sim.orders.sites.x[slot]!;
+}
+
+/** Makes a gate, as the player does from its panel, of the finished segment nearest the middle of the ring's north, east and south sides, and returns their slots in that order, -1 for a side with none. */
+function makeGates(sim: Sim, size: number): number[] {
+  const { sites } = sim.orders;
+  const cx = sim.orders.camp % size;
+  const cy = Math.floor(sim.orders.camp / size);
+  const r = PALISADE_RING;
+  const middles = [
+    [cx, cy - r],
+    [cx + r, cy],
+    [cx, cy + r],
+  ] as const;
+  const gates: number[] = [];
+  for (const [mx, my] of middles) {
+    let best = -1;
+    for (let slot = 0; slot < sites.used; slot++) {
+      if (sites.kind[slot] !== Building.Palisade || sites.state[slot] !== SiteState.Built) continue;
+      const onSide = my === cy ? sites.x[slot] === mx : sites.y[slot] === my;
+      if (!onSide) continue;
+      const far = Math.abs(sites.x[slot]! - mx) + Math.abs(sites.y[slot]! - my);
+      if (best < 0 || far < Math.abs(sites.x[best]! - mx) + Math.abs(sites.y[best]! - my)) best = slot;
+    }
+    if (best >= 0) applyCommand(sim, { kind: 'setSwitch', slot: best, switch: SiteSwitch.Gate, on: true });
+    gates.push(best);
+  }
+  return gates;
 }
 
 /** The lowest slot of a finished palisade segment, or -1. */
@@ -1007,8 +1046,14 @@ function measureNight(): boolean {
   const { sim, segments, gaps } = setUp(size, population);
   for (let id = BENCHMARK_POPULATION.villagers; id < sim.villagers.count; id++) die(sim, id, Cause.OldAge);
   const setupMs = performance.now() - setupStart;
-  for (let tick = 0; tick < NIGHT_WARMUP; tick++) step(sim);
+  let gates: number[] = [];
+  for (let tick = 0; tick < NIGHT_WARMUP; tick++) {
+    if (NIGHT_GATES && tick === NIGHT_WARMUP - NIGHT_GATES.beforeDusk) gates = makeGates(sim, size);
+    step(sim);
+  }
   if (!isNight(sim.tick) || isNight(sim.tick - 1)) throw new Error(`the night run's warm-up ends at tick ${sim.tick}, not at a dusk`);
+  const shutGate = gates[1] ?? -1;
+  const gateTimes = { made: gates.filter((slot) => slot >= 0).length, close: { call: NaN, tick: -1, ms: NaN }, open: { call: NaN, ms: NaN }, closedAt: { tick: -1, ms: NaN } };
   const segmentsAtDusk = built(sim, Building.Palisade);
   const clearTiles = strayTiles(sim, true);
   const ringTiles = strayTiles(sim, false);
@@ -1045,7 +1090,11 @@ function measureNight(): boolean {
   const heapBefore = fullGC();
   for (let tick = 0; tick < measured; tick++) {
     const ringing = bell < 0 && monsters.alarmAt >= 0;
+    const switching = shutGate >= 0 && (tick === NIGHT_GATES!.close || tick === NIGHT_GATES!.open);
     const callStart = performance.now();
+    if (switching) applyCommand(sim, { kind: 'setSwitch', slot: shutGate, switch: SiteSwitch.Closed, on: tick === NIGHT_GATES!.close });
+    const switchMs = performance.now() - callStart;
+    const gateKind = shutGate >= 0 ? sim.map.kinds[siteTile(sim, shutGate)] : -1;
     if (ringing) {
       applyCommand(sim, { kind: 'ringBell' });
       bell = sim.tick;
@@ -1067,8 +1116,10 @@ function measureNight(): boolean {
     const fallen = tally.segmentsFallen;
     const start = performance.now();
     step(sim);
-    samples[tick] = performance.now() - (ringing ? callStart : start);
+    samples[tick] = performance.now() - (ringing || switching ? callStart : start);
     const ran = sim.tick - 1;
+    if (switching) gateTimes[tick === NIGHT_GATES!.close ? 'close' : 'open'] = { call: switchMs, tick: ran, ms: samples[tick]! };
+    if (gateKind === TileKind.Gate && sim.map.kinds[siteTile(sim, shutGate)] === TileKind.Built) gateTimes.closedAt = { tick: ran, ms: samples[tick]! };
     let living = 0;
     let shamblerBlows = 0;
     let anyBreaking = false;
@@ -1130,6 +1181,13 @@ function measureNight(): boolean {
       (fellCount === 0
         ? 'no segment fell'
         : `${fellCount} segments fell, in ${falls.ticks} ticks, the first at tick ${falls.first}, ${falls.first - dusk} ticks after the dusk, the largest tick at a fall ${ms(falls.worst)}`),
+  );
+  console.log(
+    gateTimes.made === 0
+      ? '  gates: none made'
+      : `  gates: ${gateTimes.made} made ${NIGHT_GATES!.beforeDusk} ticks before the dusk, in the warm-up, of the segments nearest the middle of the north, east and south sides; ` +
+          `the east gate closed by the player before the step of tick ${gateTimes.close.tick}, the call ${ms(gateTimes.close.call)}, with its step ${ms(gateTimes.close.ms)}; ` +
+          `its tile closed in tick ${gateTimes.closedAt.tick}, ${ms(gateTimes.closedAt.ms)}; opened again before the step of tick ${gateTimes.open.tick}, the call ${ms(gateTimes.open.call)}, with its step ${ms(gateTimes.open.ms)}`,
   );
   console.log(`  the dusk the shamblers come out at, tick ${dusk}: its own tick ${ms(at(dusk))}, largest tick in the ${TURN_TICKS} ticks from it ${ms(largest(0))}`);
   console.log(
