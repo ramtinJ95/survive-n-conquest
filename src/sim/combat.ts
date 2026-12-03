@@ -1,7 +1,7 @@
 import { takeDownSegment } from './building';
 import { Building } from './buildings';
 import { addToGrid, firstCell, lastCell, nearestInOpen } from './grid';
-import { sideOf, tileAt, walkable } from './map';
+import { sideOf, tileAt, unfenced } from './map';
 import { MonsterState, nextTileIn, removeMonster } from './monsters';
 import { SiteState, setSiteHealth } from './orders';
 import type { Sim } from './sim';
@@ -79,8 +79,8 @@ export function createRegions(tiles: number): Regions {
 /**
  * The number of the region of a walkable tile. When no fill since the settlers'
  * field last changed reached it, it fills its region by side steps over walkable
- * tiles, which reach what walks reach, since a walk cuts a corner only past two
- * walkable tiles.
+ * tiles that hold no palisade segment or gate, which reach what walks over them
+ * reach, since a walk cuts a corner only past two such tiles.
  */
 function regionOf(sim: Sim, tile: number): number {
   const { map, flow, regions } = sim;
@@ -100,7 +100,7 @@ function regionOf(sim: Sim, tile: number): number {
     const y = (at - x) / size;
     for (let side = 0; side < 4; side++) {
       const near = sideOf(size, x, y, side);
-      if (near < 0 || region[near] === fill || !walkable(map, near)) continue;
+      if (near < 0 || region[near] === fill || !unfenced(map, near, sim.segments)) continue;
       region[near] = fill;
       queue[tail++] = near;
     }

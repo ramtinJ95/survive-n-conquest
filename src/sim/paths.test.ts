@@ -47,6 +47,26 @@ describe('a path search', () => {
     expect(findPath(map, flow, search, at(map, 0, 0), at(map, 0, 4))).toBe(false);
     expect(findPath(map, flow, search, at(map, 0, 0), at(map, 4, 1))).toBe(true);
   });
+
+  it('finds a shortest walk between two tiles of land the landmark’s field does not reach', () => {
+    const map = mapFrom(['..........', '..........', '~~~~~~~~~~', '..#.......', '..#..##...', '..#...#...', '.....#....', '..##......', '..........', '..........']);
+    const flow = createFlowField(map, at(map, 4, 0));
+    const search = createPathSearch(map.size * map.size);
+    const to = at(map, 9, 9);
+    expect(flow.walk[to]).toBe(Infinity);
+    const exact = createFlowField(map, to);
+    for (const [x, y] of [[0, 3], [3, 3], [7, 5], [0, 9], [4, 6]] as const) {
+      const from = at(map, x, y);
+      expect(findPath(map, flow, search, to, from)).toBe(true);
+      let length = 0;
+      let tile = from;
+      for (let parent = search.parent[tile]!; parent !== -1; parent = search.parent[tile]!) {
+        length += stepBetween(map, tile, parent);
+        tile = parent;
+      }
+      expect([x, y, tile, Math.abs(length - exact.walk[from]!) < 1e-9]).toEqual([x, y, to, true]);
+    }
+  });
 });
 
 describe('a villager route', () => {
