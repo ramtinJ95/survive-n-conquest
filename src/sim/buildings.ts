@@ -143,10 +143,10 @@ export function withinReach(sites: Sites, slot: number, px: number, py: number):
 
 /**
  * The tile beside one of the building's tiles, sharing a side with it, that
- * has a walk to the camp and lies nearest a point in a straight line, or -1.
- * Equally near tiles go to the lowest.
+ * has a walk to the camp, or that `reaches` accepts, and lies nearest a point
+ * in a straight line, or -1. Equally near tiles go to the lowest.
  */
-export function nearestDoor(sim: Sim, slot: number, px: number, py: number): number {
+export function nearestDoor(sim: Sim, slot: number, px: number, py: number, reaches?: (sim: Sim, tile: number) => boolean): number {
   const { size } = sim.map;
   const { sites } = sim.orders;
   const { side } = kindOf(sites, slot);
@@ -159,7 +159,7 @@ export function nearestDoor(sim: Sim, slot: number, px: number, py: number): num
       if ((dx === -1 || dx === side) === (dy === -1 || dy === side)) continue;
       const x = x0 + dx;
       const y = y0 + dy;
-      if (x < 0 || y < 0 || x >= size || y >= size || sim.flow.next[y * size + x] === -1) continue;
+      if (x < 0 || y < 0 || x >= size || y >= size || !(reaches ? reaches(sim, y * size + x) : sim.flow.next[y * size + x] !== -1)) continue;
       const distance = (x + 0.5 - px) ** 2 + (y + 0.5 - py) ** 2;
       if (distance < bestDistance) {
         best = y * size + x;

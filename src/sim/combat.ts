@@ -87,7 +87,7 @@ export function createRegions(tiles: number): Regions {
  * its region by side steps over such tiles, which reach what walks over them
  * reach, since a walk cuts a corner only past two such tiles.
  */
-function regionOf(sim: Sim, tile: number): number {
+export function regionOf(sim: Sim, tile: number): number {
   const { map, flow, monsterFlow, regions } = sim;
   const { region, queue } = regions;
   if (regions.changes !== flow.changes || regions.monsterChanges !== monsterFlow.changes) {

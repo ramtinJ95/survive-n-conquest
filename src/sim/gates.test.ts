@@ -401,6 +401,23 @@ describe('a settler shut out by a closed gate', () => {
     expect([sim.villagers.missedMeals[0], sim.villagers.missedMeals[1], sim.tally.missed - missed]).toEqual([0, 1, 1]);
   });
 
+  it('at dusk goes in to his house when it stands on his side of the closed gate', () => {
+    const { sim, x1, cy, place } = shutRing({ ...ALONE, villagers: 2 });
+    expect(applyCommand(sim, { kind: 'place', building: Building.House, x: x1 + 8, y: cy })).toMatchObject({ ok: true });
+    finishBuilding(sim, slotAt(sim, x1 + 8, cy));
+    expect(sim.households.home[sim.villagers.household[1]!]).toBe(slotAt(sim, x1 + 8, cy));
+    place(1, x1 + 6, cy - 3);
+    step(sim);
+    sim.tick = duskOf(2);
+    const states = new Set<number>();
+    while (!isDawn(sim.tick)) {
+      step(sim);
+      states.add(sim.villagers.state[1]!);
+    }
+    expect(states.has(VillagerState.ShutOut)).toBe(false);
+    expect(states.has(VillagerState.Inside)).toBe(true);
+  });
+
   it('by day looks for no work and sets none aside, and once the gate opens goes on with his day', () => {
     const rows = grass(40).map((row, y) => (y === 20 ? row.slice(0, 20) + 'T' + row.slice(21) : row));
     const sim = createSim(mapFrom(rows), { ...ALONE, villagers: 1 });
