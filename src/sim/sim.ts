@@ -23,6 +23,7 @@ import { type TileMap, copyMap } from './map';
 import { MAX_MONSTERS, type Monsters, createMonsters, moveMonsters } from './monsters';
 import { MAX_SITES, type OrderCommand, type OrderOutcome, type Orders, type SiteSwitch, applyOrder, createOrders } from './orders';
 import { type PathSearch, createPathSearch } from './paths';
+import { type Repairs, createRepairs } from './repairing';
 import { CAMP_FOOD, type Stores, createStores } from './stores';
 import { reachTasks, refreshTasks, reopenTasks } from './tasks';
 import { Sex, freeName } from './names';
@@ -248,6 +249,8 @@ export interface Tally {
   lost: number;
   /** Palisade segments that shamblers' blows felled. */
   segmentsFallen: number;
+  /** Damaged palisade segments settlers repaired, each with 1 log. */
+  segmentsRepaired: number;
 }
 
 export interface Sim {
@@ -281,6 +284,7 @@ export interface Sim {
   readonly shamblerGrid: Grid;
   readonly orders: Orders;
   readonly siteTasks: SiteTasks;
+  readonly repairs: Repairs;
   readonly gathering: Gathering;
   readonly foraging: Foraging;
   readonly fields: Fields;
@@ -385,6 +389,7 @@ export function createSim(source: TileMap, population: Population): Sim {
     shamblerGrid: createGrid(map.size, MAX_MONSTERS),
     orders: createOrders(map, camp),
     siteTasks: createSiteTasks(map.size),
+    repairs: createRepairs(map.size),
     gathering: createGathering(map),
     foraging: createForaging(map.size * map.size),
     fields: createFields(map.size, frostTick(map.seed, 0)),
@@ -414,6 +419,7 @@ export function createSim(source: TileMap, population: Population): Sim {
       killed: 0,
       shamblersKilled: 0,
       segmentsFallen: 0,
+      segmentsRepaired: 0,
     },
     thisYear: { born: 0, died: 0 },
     workplaceYears: createWorkplaceYears(),

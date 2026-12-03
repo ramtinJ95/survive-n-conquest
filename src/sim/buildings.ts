@@ -83,6 +83,8 @@ export const BUILDINGS: Readonly<Record<Building, BuildingKind>> = {
 
 /** The health of a palisade segment as it is finished. A shambler's blows take it, and at 0 the segment falls. */
 export const SEGMENT_HEALTH = 40;
+/** Ticks of work by one settler, with 1 log, that bring a damaged palisade segment back to `SEGMENT_HEALTH`. */
+export const REPAIR_TICKS = 50;
 
 /** The longest side of any kind, so `MAX_SIDE * MAX_SIDE` tiles hold any footprint. */
 export const MAX_SIDE = Math.max(...Object.values(BUILDINGS).map((kind) => kind.side));

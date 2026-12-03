@@ -112,13 +112,15 @@ function refreshSite(sim: Sim, slot: number): void {
   setOpen(siteTasks.building, orders.size, anchor, open);
 }
 
-/** Starts a newly placed site with nothing on its way and no builders, and its years and standing crops from 0. */
+/** Starts a newly placed site with nothing on its way, no builders and no repairer, and its years and standing crops from 0. */
 export function resetSite(sim: Sim, slot: number): void {
   const { siteTasks } = sim;
   siteTasks.inbound.fill(0, slot * GOOD_KINDS, (slot + 1) * GOOD_KINDS);
   siteTasks.builders[slot] = 0;
   siteTasks.corners[slot] = 0;
   siteTasks.setAside[slot] = 0;
+  sim.repairs.taken[slot] = 0;
+  sim.repairs.work[slot] = 0;
   resetWorkplaceYears(sim.workplaceYears, slot);
   sim.fields.standingBy[slot] = 0;
   refreshSite(sim, slot);
@@ -186,12 +188,13 @@ export function finishBuilding(sim: Sim, slot: number): void {
 
 /**
  * Opens the tile of a finished palisade segment or gate whose slot was freed or
- * made a site again: grass in both routes, and off the closing gates. A gate's
- * tile that settlers walked opens to the monsters alone.
+ * made a site again: grass in both routes, and off the closing gates and the
+ * open repairs. A gate's tile that settlers walked opens to the monsters alone.
  */
 function openSegmentTile(sim: Sim, slot: number, tile: number): void {
   sim.segments[tile] = 0;
   unlistClosing(sim.gates, slot);
+  setOpen(sim.repairs.open, sim.orders.size, tile, false);
   if (sim.map.kinds[tile] !== TileKind.Gate) {
     changeTile(sim, tile, TileKind.Grass);
     return;
@@ -251,7 +254,7 @@ function cornerAt(orders: Orders, slot: number, tile: number): number {
  * The tile beside a site of one tile, sharing a side with it, that has a walk to the camp, holds no site, and lies
  * nearest a point in a straight line, or -1. Equally near tiles go to the lowest.
  */
-function besideTile(sim: Sim, slot: number, px: number, py: number): number {
+export function besideTile(sim: Sim, slot: number, px: number, py: number): number {
   const { orders, flow } = sim;
   const { size } = orders;
   const anchor = siteAnchor(orders, slot);

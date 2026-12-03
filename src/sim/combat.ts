@@ -4,6 +4,7 @@ import { addToGrid, firstCell, lastCell, nearestInOpen } from './grid';
 import { sideOf, tileAt, unfenced } from './map';
 import { MonsterState, nextTileIn, removeMonster } from './monsters';
 import { SiteState, setSiteHealth } from './orders';
+import { refreshRepair } from './repairing';
 import type { Sim } from './sim';
 import { Good } from './goods';
 import { Cause, VillagerState } from './villagerState';
@@ -244,6 +245,7 @@ export function strike(sim: Sim): void {
       const slot = orders.siteOf[nextTileIn(sim, row)]!;
       monsters.blowAt[row] = tick;
       setSiteHealth(orders, slot, Math.max(sites.health[slot]! - shambler.damage, 0));
+      refreshRepair(sim, slot);
       broke ||= sites.health[slot] === 0;
       continue;
     }

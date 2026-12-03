@@ -11,6 +11,7 @@ import { FETCHING_KILL, HUNTING } from './hunting';
 import { jobOf, works } from './jobs';
 import { sideOf } from './map';
 import { type TileArea, clip } from './orders';
+import { REPAIRING } from './repairing';
 import type { Sim } from './sim';
 import { STOCKING } from './stocking';
 import { SUPPLYING } from './supplying';
@@ -57,7 +58,7 @@ export interface TaskKind {
  * first kind its job allows that has one open. A kind goes where its urgency
  * puts it, since every reader finds a kind's column value by its place here.
  */
-export const TASK_KINDS: readonly TaskKind[] = [EATING, STOCKING, WEARING, BUILDING, SUPPLYING, CARRYING, GATHERING, FORAGING, FETCHING_KILL, HUNTING, WORKSHOP, SOWING, FETCHING_CROP, CUTTING, ARMING];
+export const TASK_KINDS: readonly TaskKind[] = [EATING, STOCKING, WEARING, BUILDING, REPAIRING, SUPPLYING, CARRYING, GATHERING, FORAGING, FETCHING_KILL, HUNTING, WORKSHOP, SOWING, FETCHING_CROP, CUTTING, ARMING];
 
 /** The task column value of a levied man's walk to fetch a spear, which the bell gives and no idle villager takes. */
 export const ARMING_TASK = TASK_KINDS.indexOf(ARMING) + 1;
