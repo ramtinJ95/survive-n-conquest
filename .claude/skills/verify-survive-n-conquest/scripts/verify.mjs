@@ -10296,6 +10296,8 @@ const LEVY_STOPS = {
 };
 /** The farmer the exemption keeps at work, the levied man whose panel the scenario follows, and the spearmaker. */
 const LEVY_MEN = { exempt: 'Merek', followed: 'Dorran', spearmaker: 'Ulvar' };
+/** The squad the bell forms of the levied men, which a click on one of them selects before his own panel. */
+const LEVY_SQUAD = 'Levy, first squad';
 const LEVY_WORDS = {
   arming: 'Levied, walking to fetch a spear',
   marching: 'Levied, walking to the camp',
@@ -10581,12 +10583,13 @@ SCENARIOS.levy = async (session) => {
   };
   await session.reach(page, LEVY_STOPS.fetching);
   await session.still(page);
+  const squad = await click(page, settlerAt('fetching', LEVY_MEN.followed));
   const fetching = await click(page, settlerAt('fetching', LEVY_MEN.followed));
   const followedJob = fetching?.rows?.Job;
   session.check(
-    `at ${await at(page)} a click on ${LEVY_MEN.followed} on his way to the hut reads ${LEVY_WORDS.arming}, carrying nothing`,
-    fetching?.title === LEVY_MEN.followed && fetching.rows.Doing === LEVY_WORDS.arming && fetching.rows.Carries === 'Nothing' && person('fetching', LEVY_MEN.followed).arming,
-    `the panel reads "${text(fetching)}"`,
+    `at ${await at(page)} a click on ${LEVY_MEN.followed} on his way to the hut selects his squad, \`${LEVY_SQUAD}\`, and a second opens his own panel: ${LEVY_WORDS.arming}, carrying nothing`,
+    squad?.title === LEVY_SQUAD && fetching?.title === LEVY_MEN.followed && fetching.rows.Doing === LEVY_WORDS.arming && fetching.rows.Carries === 'Nothing' && person('fetching', LEVY_MEN.followed).arming,
+    `the first click's panel reads "${text(squad)}"; the second's "${text(fetching)}"`,
   );
   const armed = await follow('armed', LEVY_WORDS.marching, 'A spear', (man) => man.spear && man.state === 'Marching');
   const armedRows = await stockpiles();
