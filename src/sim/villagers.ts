@@ -488,15 +488,15 @@ function atCamp(state: number): boolean {
 /**
  * One tick of a villager at the camp by night. While the camp sleeps it walks
  * straight to its spot and stays there. While the camp is awake and a shambler
- * hunts on its ground, an adult fights it, walking up until its blow reaches,
- * and anyone younger walks away from it to the edge of the camp's disc on the
- * far side of the center.
+ * hunts on its ground, an adult fights it, walking up until its blow reaches
+ * it by `blowReaches`, and anyone younger walks away from it to the edge of
+ * the camp's disc on the far side of the center.
  */
 function keepCamp(sim: Sim, id: number): void {
   const { map, flow, villagers, monsters } = sim;
   const adult = ageAt(villagers, id, sim.tick) >= GROWN_AGE;
-  const reach = villagerBlow(villagers, id).reach;
-  const foe = monsters.campAwake ? campFoe(sim, id, adult ? reach : Infinity) : -1;
+  const blow = villagerBlow(villagers, id);
+  const foe = monsters.campAwake ? campFoe(sim, id, adult ? blow.reach : Infinity) : -1;
   if (foe < 0) {
     villagers.state[id] = VillagerState.Settling;
     villagers.foe[id] = -1;
@@ -507,7 +507,7 @@ function keepCamp(sim: Sim, id: number): void {
   const foeY = monsters.y[foe]!;
   if (adult) {
     villagers.state[id] = VillagerState.Fighting;
-    if ((villagers.x[id]! - foeX) ** 2 + (villagers.y[id]! - foeY) ** 2 > reach * reach) stepToward(map, villagers, id, foeX, foeY);
+    if (!blowReaches(sim, villagers.x[id]!, villagers.y[id]!, foeX, foeY, blow)) stepToward(map, villagers, id, foeX, foeY);
     return;
   }
   villagers.state[id] = VillagerState.Fleeing;
@@ -1081,19 +1081,19 @@ function marchToCenter(sim: Sim, id: number): boolean {
 
 /**
  * A levied man at the camp fights the hunting shambler nearest him within
- * `LEVY_GROUND` tiles of the camp center, walking up until his blow reaches.
- * With none there he walks back to the camp along its flow field, then to his
- * spot. He does not chase a shambler off the ground.
+ * `LEVY_GROUND` tiles of the camp center, walking up until his blow reaches
+ * it by `blowReaches`. With none there he walks back to the camp along its
+ * flow field, then to his spot. He does not chase a shambler off the ground.
  */
 function standGround(sim: Sim, id: number, thinks: boolean): void {
   const { map, flow, villagers, monsters } = sim;
-  const reach = villagerBlow(villagers, id).reach;
-  const foe = campFoe(sim, id, reach, LEVY_GROUND);
+  const blow = villagerBlow(villagers, id);
+  const foe = campFoe(sim, id, blow.reach, LEVY_GROUND);
   if (foe >= 0) {
     villagers.state[id] = VillagerState.Fighting;
     const foeX = monsters.x[foe]!;
     const foeY = monsters.y[foe]!;
-    if ((villagers.x[id]! - foeX) ** 2 + (villagers.y[id]! - foeY) ** 2 > reach * reach) closeIn(sim, id, foeX, foeY, thinks);
+    if (!blowReaches(sim, villagers.x[id]!, villagers.y[id]!, foeX, foeY, blow)) closeIn(sim, id, foeX, foeY, thinks);
     return;
   }
   villagers.pathLength[id] = 0;
