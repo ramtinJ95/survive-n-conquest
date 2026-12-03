@@ -441,6 +441,28 @@ describe('a settler shut out by a closed gate', () => {
     expect(states.has(VillagerState.Inside)).toBe(true);
   });
 
+  it('shut out between an outer and an inner ring goes in to his house once the outer gate opens in the night, the inner one still closed', () => {
+    const { sim, cx, cy, x1, place } = shutRing({ ...ALONE, villagers: 2 });
+    const r = 12;
+    standing(sim, palisade(cx - r, cy - r, cx + r, cy - r));
+    standing(sim, palisade(cx + r, cy - r + 1, cx + r, cy + r));
+    standing(sim, palisade(cx + r - 1, cy + r, cx - r, cy + r));
+    standing(sim, palisade(cx - r, cy + r - 1, cx - r, cy - r + 1));
+    turn(sim, cx + r, cy, SiteSwitch.Gate, true);
+    turn(sim, cx + r, cy, SiteSwitch.Closed, true);
+    for (let tick = 0; tick < 5; tick++) step(sim);
+    expect(applyCommand(sim, { kind: 'place', building: Building.House, x: x1 + 3, y: cy })).toMatchObject({ ok: true });
+    finishBuilding(sim, slotAt(sim, x1 + 3, cy));
+    place(1, cx + r + 3, cy - 3);
+    step(sim);
+    sim.tick = duskOf(2);
+    for (let tick = 0; tick < 60; tick++) step(sim);
+    expect(sim.villagers.state[1]).toBe(VillagerState.ShutOut);
+    turn(sim, cx + r, cy, SiteSwitch.Closed, false);
+    for (let tick = 0; tick < 600 && sim.villagers.state[1] !== VillagerState.Inside; tick++) step(sim);
+    expect(sim.villagers.state[1]).toBe(VillagerState.Inside);
+  });
+
   it('on the camp’s side, his house outside the closed gate, goes in once the gate opens in the night', () => {
     const { sim, cx, x1, y0, cy } = shutRing({ ...ALONE, villagers: 2 });
     expect(applyCommand(sim, { kind: 'place', building: Building.House, x: x1 + 8, y: cy })).toMatchObject({ ok: true });

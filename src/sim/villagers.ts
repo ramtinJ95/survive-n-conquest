@@ -1016,9 +1016,10 @@ export function moveVillagers(sim: Sim, night: boolean): void {
     if (night) {
       const now = state[id]!;
       const thinks = id % THINK_GROUPS === group;
-      // One shut out by day chooses his night at the dusk too, and one going in with no door looks again on his think tick, as a gate may have opened.
+      // One shut out chooses his night at the dusk, and again on his think tick while he has a house, as a gate may have opened toward it; one going in with no door looks again on his think tick too.
       const dusk = !isNight(sim.tick - 1);
-      if (!atNight(now) || (now === VillagerState.ShutOut && (dusk || walksHome(sim, id)))) nightfall(sim, id);
+      const shutOutLooks = now === VillagerState.ShutOut && (dusk || walksHome(sim, id) || (thinks && houseOf(sim.households, sim.villagers, id) !== NO_HOME));
+      if (!atNight(now) || shutOutLooks) nightfall(sim, id);
       else if (now === VillagerState.GoingIn && thinks && sim.villagers.workTile[id] === -1) retryDoor(sim, id);
       else if ((now === VillagerState.GoingIn || now === VillagerState.GoingToCamp) && !walksHome(sim, id) && !goesInOutside(sim, id)) shutOut(sim.villagers, id);
       if (state[id] === VillagerState.GoingIn) goIn(sim, id, thinks);
