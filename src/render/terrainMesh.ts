@@ -44,6 +44,8 @@ const GROUND_COLOR: Record<TileKind, (palette: Palette, ground: Ground, out: Col
     out.lerpColors(palette.bare, palette.soil, 0.25 * ramp(-0.2, 0.4, meadow)).lerp(palette.worn, worn),
   [TileKind.Built]: (palette, { meadow, worn }, out) =>
     out.lerpColors(palette.bare, palette.soil, 0.25 * ramp(-0.2, 0.4, meadow)).lerp(palette.worn, worn),
+  [TileKind.Gate]: (palette, { meadow, worn }, out) =>
+    out.lerpColors(palette.bare, palette.soil, 0.25 * ramp(-0.2, 0.4, meadow)).lerp(palette.worn, worn),
 };
 
 function groundOf(map: TileMap, camp: number): (tile: number) => Ground {

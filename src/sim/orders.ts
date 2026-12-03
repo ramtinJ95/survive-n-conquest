@@ -123,6 +123,10 @@ export type OrderOutcome =
 export const SiteSwitch = {
   /** A workplace whose men the bell does not call. */
   Exempt: 1,
+  /** A palisade segment that is a gate. */
+  Gate: 2,
+  /** A gate the player closed. */
+  Closed: 4,
 } as const;
 export type SiteSwitch = (typeof SiteSwitch)[keyof typeof SiteSwitch];
 

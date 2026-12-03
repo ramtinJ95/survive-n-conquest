@@ -26,6 +26,7 @@ export const VillagerState = {
   Fleeing: 10,
   Marching: 11,
   Standing: 12,
+  ShutOut: 13,
 } as const;
 export type VillagerState = (typeof VillagerState)[keyof typeof VillagerState];
 
