@@ -1,6 +1,7 @@
-import { blowReaches, onTheHunt, villagerBlow } from './combat';
-import { CELL } from './grid';
+import { blowRange, blowReaches, onTheHunt, villagerBlow } from './combat';
+import { CELL, firstCell, lastCell } from './grid';
 import { DIRECTIONS, stepLength, stepTo, walkable } from './map';
+import { MAX_MONSTERS } from './monsters';
 import { type Orders, SiteSwitch, switchedOn, wantsOpen } from './orders';
 import type { Sim } from './sim';
 import { NO_TASK, VillagerState } from './villagerState';
@@ -92,6 +93,15 @@ export interface Squads {
   readonly walk: Float64Array;
   readonly queue: Int32Array;
   readonly queued: Uint8Array;
+  /**
+   * Scratch for `squadFoe`: the hunting shamblers on the ground of squad
+   * `foesOf`, the first `foeCount` entries of `foes`, as build `foesBuild` of
+   * the shambler grid lists them. `foesOf` is -1 when no list holds.
+   */
+  readonly foes: Int32Array;
+  foeCount: number;
+  foesOf: number;
+  foesBuild: number;
 }
 
 export function createSquads(tiles: number): Squads {
@@ -112,6 +122,10 @@ export function createSquads(tiles: number): Squads {
     walk: new Float64Array(box),
     queue: new Int32Array(box),
     queued: new Uint8Array(box),
+    foes: new Int32Array(MAX_MONSTERS),
+    foeCount: 0,
+    foesOf: -1,
+    foesBuild: -1,
   };
 }
 
@@ -576,6 +590,7 @@ function layGround(sim: Sim, row: number): void {
   const { map, squads, segments } = sim;
   if (squads.groundChanges[row] === sim.flow.changes) return;
   squads.groundChanges[row] = sim.flow.changes;
+  if (squads.foesOf === row) squads.foesOf = -1;
   const { size } = map;
   const { walk, queue, queued } = squads;
   const box = GROUND_BOX * GROUND_BOX;
@@ -626,12 +641,53 @@ function onGround(sim: Sim, row: number, x: number, y: number): boolean {
 }
 
 /**
+ * Lists in `squads.foes` the hunting shamblers on a posted squad's ground,
+ * unless the list holds them already for this build of the shambler grid and
+ * this laying of the ground. It looks only in the cells within `SQUAD_GROUND`
+ * of the line's tiles, where all of the ground lies. The men of a squad come
+ * one after another in the villagers' move, so the squad looks over its
+ * ground about once a tick and not once for each man.
+ */
+function listGroundFoes(sim: Sim, row: number): void {
+  const { squads, monsters, shamblerGrid: grid } = sim;
+  if (squads.foesOf === row && squads.foesBuild === grid.builds) return;
+  squads.foesOf = row;
+  squads.foesBuild = grid.builds;
+  squads.foeCount = 0;
+  const { size } = sim.map;
+  let x0 = size;
+  let y0 = size;
+  let x1 = -1;
+  let y1 = -1;
+  for (let index = row * SQUAD_MEN; index < (row + 1) * SQUAD_MEN; index++) {
+    const tile = squads.tiles[index]!;
+    if (tile < 0) continue;
+    const tx = tile % size;
+    const ty = (tile - tx) / size;
+    x0 = Math.min(x0, tx);
+    y0 = Math.min(y0, ty);
+    x1 = Math.max(x1, tx);
+    y1 = Math.max(y1, ty);
+  }
+  const { head, next, cells } = grid;
+  for (let gy = firstCell(y0, SQUAD_GROUND); gy <= lastCell(grid, y1, SQUAD_GROUND); gy++) {
+    for (let gx = firstCell(x0, SQUAD_GROUND); gx <= lastCell(grid, x1, SQUAD_GROUND); gx++) {
+      for (let shambler = head[gy * cells + gx]!; shambler >= 0; shambler = next[shambler]!) {
+        if (onTheHunt(monsters.state[shambler]!) && onGround(sim, row, monsters.x[shambler]!, monsters.y[shambler]!)) squads.foes[squads.foeCount++] = shambler;
+      }
+    }
+  }
+}
+
+/**
  * The shambler a posted man fights, kept in his `foe`: the one he has while it
  * hunts and his blow reaches it, or it stands on his squad's ground within his
  * blow's reach; or else the hunting shambler nearest him, equally near ones to
  * the lowest row, that stands on the ground or that his blow reaches, among
  * those in his squad's box; or -1. He never keeps one that left the ground
- * beyond his blow, so he goes back to his tile.
+ * beyond his blow, so he goes back to his tile. Those on the ground come from
+ * the squad's list, and those his blow reaches from the cells within
+ * `blowRange` of him.
  */
 export function squadFoe(sim: Sim, id: number): number {
   const { villagers, monsters, shamblerGrid: grid, squads } = sim;
@@ -647,23 +703,34 @@ export function squadFoe(sim: Sim, id: number): number {
     const ky = monsters.y[kept]!;
     if (blowReaches(sim, vx, vy, kx, ky, blow) || (onGround(sim, row, kx, ky) && (kx - vx) ** 2 + (ky - vy) ** 2 <= blow.reach * blow.reach)) return kept;
   }
+  listGroundFoes(sim, row);
+  let best = -1;
+  let bestDistance = Infinity;
+  for (let index = 0; index < squads.foeCount; index++) {
+    const shambler = squads.foes[index]!;
+    const distance = (monsters.x[shambler]! - vx) ** 2 + (monsters.y[shambler]! - vy) ** 2;
+    if (distance > bestDistance || (distance === bestDistance && shambler > best)) continue;
+    best = shambler;
+    bestDistance = distance;
+  }
+  const range = blowRange(blow);
   const chosen = squads.chosen[row]!;
   const x0 = (chosen % size) - HALF_BOX;
   const y0 = Math.floor(chosen / size) - HALF_BOX;
   const { head, next, cells } = grid;
-  const gx1 = Math.min(Math.floor((x0 + GROUND_BOX - 1) / CELL), cells - 1);
-  const gy1 = Math.min(Math.floor((y0 + GROUND_BOX - 1) / CELL), cells - 1);
-  let best = -1;
-  let bestDistance = Infinity;
-  for (let gy = Math.max(Math.floor(y0 / CELL), 0); gy <= gy1; gy++) {
-    for (let gx = Math.max(Math.floor(x0 / CELL), 0); gx <= gx1; gx++) {
+  const gx0 = Math.max(firstCell(vx, range), Math.floor(x0 / CELL));
+  const gy0 = Math.max(firstCell(vy, range), Math.floor(y0 / CELL));
+  const gx1 = Math.min(lastCell(grid, vx, range), Math.floor((x0 + GROUND_BOX - 1) / CELL));
+  const gy1 = Math.min(lastCell(grid, vy, range), Math.floor((y0 + GROUND_BOX - 1) / CELL));
+  for (let gy = gy0; gy <= gy1; gy++) {
+    for (let gx = gx0; gx <= gx1; gx++) {
       for (let shambler = head[gy * cells + gx]!; shambler >= 0; shambler = next[shambler]!) {
         if (!onTheHunt(monsters.state[shambler]!)) continue;
         const x = monsters.x[shambler]!;
         const y = monsters.y[shambler]!;
         const distance = (x - vx) ** 2 + (y - vy) ** 2;
-        if (distance > bestDistance || (distance === bestDistance && shambler > best)) continue;
-        if (!onGround(sim, row, x, y) && !blowReaches(sim, vx, vy, x, y, blow)) continue;
+        if (distance > range * range || distance > bestDistance || (distance === bestDistance && shambler > best)) continue;
+        if (!blowReaches(sim, vx, vy, x, y, blow)) continue;
         best = shambler;
         bestDistance = distance;
       }

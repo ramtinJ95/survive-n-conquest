@@ -183,19 +183,19 @@ function comesOfAge(sim: Sim, id: number): void {
   runUntil(sim, () => sim.villagers.leave[id] === Leave.Levy, 3);
 }
 
-/** Puts a shambler out in row 0 at the center of tile (x, y), walking in toward the camp. */
-function strayOn(sim: Sim, x: number, y: number): void {
+/** Puts a shambler out in `row` at the center of tile (x, y), walking in toward the camp. */
+function strayOn(sim: Sim, x: number, y: number, row = 0): void {
   const { monsters } = sim;
   const tile = at(sim.map, x, y);
-  monsters.state[0] = MonsterState.Walking;
-  monsters.x[0] = x + 0.5;
-  monsters.y[0] = y + 0.5;
-  monsters.health[0] = SHAMBLER_HEALTH;
-  monsters.home[0] = tile;
-  monsters.target[0] = -1;
-  monsters.trail[0] = tile;
-  monsters.trailLength[0] = 1;
-  monsters.used = Math.max(monsters.used, 1);
+  monsters.state[row] = MonsterState.Walking;
+  monsters.x[row] = x + 0.5;
+  monsters.y[row] = y + 0.5;
+  monsters.health[row] = SHAMBLER_HEALTH;
+  monsters.home[row] = tile;
+  monsters.target[row] = -1;
+  monsters.trail[row] = tile;
+  monsters.trailLength[row] = 1;
+  monsters.used = Math.max(monsters.used, row + 1);
 }
 
 /** The foe a posted man picks with every hunting shambler listed where it stands, as the monsters' move lists them. */
@@ -432,6 +432,29 @@ describe('a posted squad’s ground', () => {
     expect(foeOf(sim, 0)).toBe(0);
     standing(sim, cx - 1, cy - 10, cx + 1, cy - 10);
     expect(foeOf(sim, 0)).toBe(-1);
+  });
+
+  it('gives each man of a squad the shambler on it nearest him', () => {
+    const sim = settlement(couples(2));
+    const cx = sim.camp % SIZE;
+    const cy = Math.floor(sim.camp / SIZE);
+    bell(sim);
+    post(sim, 0, cx, cy - 8);
+    expect(tilesOf(sim, 0).slice(0, 2)).toEqual([[cx, cy - 8], [cx + 1, cy - 8]]);
+    runUntil(sim, () => sim.villagers.state[0] === VillagerState.Standing && sim.villagers.state[2] === VillagerState.Standing, TICKS_PER_DAY / 4);
+    strayOn(sim, cx + 3, cy - 8, 0);
+    strayOn(sim, cx - 2, cy - 8, 1);
+    sim.villagers.foe[2] = -1;
+    expect([foeOf(sim, 0), squadFoe(sim, 2)]).toEqual([1, 0]);
+  });
+
+  it('follows its ground laid anew while the shamblers stand where they were listed', () => {
+    const { sim, cx, cy } = posted();
+    strayOn(sim, cx, cy - 11);
+    expect(foeOf(sim, 0)).toBe(0);
+    standing(sim, cx - 1, cy - 10, cx + 1, cy - 10);
+    sim.villagers.foe[0] = -1;
+    expect(squadFoe(sim, 0)).toBe(-1);
   });
 
   it('is where a man fights, and he goes back to his tile without chasing a shambler beyond it', () => {

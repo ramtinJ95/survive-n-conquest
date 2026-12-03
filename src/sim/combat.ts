@@ -59,6 +59,11 @@ const near = (ax: number, ay: number, bx: number, by: number, reach: number) => 
 /** A spear reaches this many tiles across a gate. */
 export const SPEAR_ACROSS_GATE = 2;
 
+/** The farthest a blow reaches, through a gate or not: `blowReaches` holds for no point farther away. */
+export function blowRange(blow: Blow): number {
+  return blow === BLOWS.spear ? Math.max(blow.reach, SPEAR_ACROSS_GATE) : blow.reach;
+}
+
 /** What a straight blow passes over: no palisade tile, one gate and nothing else, or anything more. */
 const Crossing = { None: 0, Gate: 1, Wall: 2 } as const;
 type Crossing = (typeof Crossing)[keyof typeof Crossing];
@@ -101,7 +106,8 @@ function crossing(sim: Sim, ax: number, ay: number, bx: number, by: number): Cro
 export function blowReaches(sim: Sim, ax: number, ay: number, bx: number, by: number, blow: Blow): boolean {
   const distance = (ax - bx) ** 2 + (ay - by) ** 2;
   const across = blow === BLOWS.spear ? SPEAR_ACROSS_GATE : 0;
-  if (distance > blow.reach * blow.reach && distance > across * across) return false;
+  const range = blowRange(blow);
+  if (distance > range * range) return false;
   const crossed = crossing(sim, ax, ay, bx, by);
   if (crossed === Crossing.None) return distance <= blow.reach * blow.reach;
   return crossed === Crossing.Gate && distance <= across * across;
